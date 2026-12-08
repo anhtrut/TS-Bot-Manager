@@ -1,0 +1,43 @@
+name: Build and Release BotManager
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Extract version from tag
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $num = $tag.TrimStart('v')
+          echo "VERSION=$num" >> $env:GITHUB_OUTPUT
+
+      - name: Build Release
+        run: dotnet build BotManager.csproj -c Release -p:Version=${{ steps.ver.outputs.VERSION }} -o publish
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          Compress-Archive -Path publish/BotManager.exe, publish/BotManager.dll, publish/BotManager.deps.json, publish/BotManager.runtimeconfig.json -DestinationPath BotManager-${{ github.ref_name }}.zip -Force
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: BotManager-${{ github.ref_name }}.zip
+          generate_release_notes: true

@@ -1,0 +1,10 @@
+bin/
+obj/
+App/
+Release_*/
+*.user
+*.suo
+.vs/
+logs/
+botmanager.*.txt
+botmanager.*.json
