@@ -41,6 +41,13 @@ public sealed record CapturedSettingControl(
     string AutomationId,
     int OrdinalIndex);
 
+public sealed record UiaTeamTabMatch(
+    AutomationElement Element,
+    string DisplayName,
+    string NormalizedName,
+    double Left,
+    int Index);
+
 /// <summary>
 /// Hỗ trợ Windows UI Automation (UIA) để tìm và kích hoạt trực tiếp các nút trong ứng dụng WPF (như AllaBotCS.exe)
 /// mà Win32 EnumChildWindows không nhìn thấy do WPF chỉ dùng 1 HWND duy nhất.
@@ -1226,6 +1233,319 @@ public static class UiAutomationHelper
 
         User32.BringWindowToTop(hwnd);
         User32.SetForegroundWindow(hwnd);
+    }
+
+    #endregion
+
+    #region Hỗ trợ Tab Shop & Quét các Tab Đội hình (v1.0.6)
+
+    private static readonly string[] NonTeamTopTabNames =
+    [
+        "Script Train và Quest",
+        "Đặc biệt",
+        "Event"
+    ];
+
+    private static bool IsNonTeamTopTab(string normalizedName)
+    {
+        foreach (string fixedName in NonTeamTopTabNames)
+        {
+            if (string.Equals(normalizedName, fixedName, StringComparison.OrdinalIgnoreCase)
+                || normalizedName.Contains(fixedName, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Tìm tất cả các Tab đội hình (tên nhân vật thay đổi theo từng tiến trình, nằm cùng hàng bên trái các tab
+    /// 'Script Train và Quest' / 'Đặc biệt' / 'Event') theo thứ tự từ trái sang phải.
+    /// </summary>
+    public static List<UiaTeamTabMatch> FindTeamMemberTabs(IntPtr windowHwnd)
+    {
+        var results = new List<UiaTeamTabMatch>();
+        if (!User32.IsWindow(windowHwnd))
+            return results;
+
+        try
+        {
+            AutomationElement? root = AutomationElement.FromHandle(windowHwnd);
+            if (root is null)
+                return results;
+
+            var tabCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem);
+            AutomationElementCollection allTabs = root.FindAll(TreeScope.Descendants, tabCond);
+
+            // 1. Tìm tab mốc cố định trên cùng ('Đặc biệt', 'Script Train và Quest' hoặc 'Event')
+            AutomationElement? anchorTab = null;
+            Rect anchorRect = Rect.Empty;
+            foreach (AutomationElement tab in allTabs)
+            {
+                try
+                {
+                    string norm = ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(tab));
+                    if (IsNonTeamTopTab(norm))
+                    {
+                        anchorTab = tab;
+                        anchorRect = tab.Current.BoundingRectangle;
+                        break;
+                    }
+                }
+                catch { }
+            }
+
+            var candidates = new List<(AutomationElement El, string Display, string Norm, Rect Bounds)>();
+
+            // Cách A: Lấy trực tiếp các TabItem anh em cùng Parent TabControl với tab mốc
+            if (anchorTab is not null)
+            {
+                try
+                {
+                    AutomationElement? parent = TreeWalker.ControlViewWalker.GetParent(anchorTab);
+                    if (parent is not null)
+                    {
+                        var siblings = parent.FindAll(TreeScope.Children, tabCond);
+                        foreach (AutomationElement sib in siblings)
+                        {
+                            try
+                            {
+                                string disp = ExtractDisplayName(sib);
+                                string norm = ProcessWindowScanner.NormalizeControlText(disp);
+                                if (IsNonTeamTopTab(norm))
+                                    continue;
+
+                                Rect r = sib.Current.BoundingRectangle;
+                                // Bỏ qua tab chức năng nằm bên phải anchor hoặc tab ẩn rỗng
+                                if (!anchorRect.IsEmpty && !r.IsEmpty && r.Left >= anchorRect.Left - 2)
+                                    continue;
+
+                                candidates.Add((sib, disp, norm, r));
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            // Cách B (dự phòng nếu cấu trúc Parent khác): lấy mọi TabItem nằm cùng hàng dọc (±10px) và bên trái tab mốc
+            if (candidates.Count == 0 && !anchorRect.IsEmpty)
+            {
+                foreach (AutomationElement tab in allTabs)
+                {
+                    try
+                    {
+                        string disp = ExtractDisplayName(tab);
+                        string norm = ProcessWindowScanner.NormalizeControlText(disp);
+                        if (IsNonTeamTopTab(norm))
+                            continue;
+
+                        Rect r = tab.Current.BoundingRectangle;
+                        if (r.IsEmpty || r.Width <= 0 || r.Height <= 0)
+                            continue;
+
+                        if (Math.Abs(r.Top - anchorRect.Top) <= 10 && r.Left < anchorRect.Left - 2)
+                        {
+                            candidates.Add((tab, disp, norm, r));
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            // Sắp xếp theo thứ tự từ trái sang phải
+            candidates.Sort((a, b) => a.Bounds.Left.CompareTo(b.Bounds.Left));
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                var c = candidates[i];
+                string label = string.IsNullOrWhiteSpace(c.Norm) ? $"Đội viên {i + 1}" : c.Norm;
+                results.Add(new UiaTeamTabMatch(c.El, c.Display, label, c.Bounds.Left, i));
+            }
+        }
+        catch (Exception ex)
+        {
+            DebugLogger.Error($"UIA FindTeamMemberTabs(0x{windowHwnd.ToInt64():X8}) lỗi: {ex.Message}");
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// Chọn một TabItem cụ thể (như Tab đội hình) hoàn toàn chạy ngầm qua UIA SelectionItemPattern (không chiếm chuột).
+    /// </summary>
+    public static async Task<(bool Ok, string MethodUsed, string? Error)> SelectTabElementAsync(
+        IntPtr windowHwnd,
+        AutomationElement tabElement,
+        string tabLabel,
+        CancellationToken ct)
+    {
+        try
+        {
+            if (tabElement.TryGetCurrentPattern(SelectionItemPattern.Pattern, out object? selObj)
+                && selObj is SelectionItemPattern selPattern)
+            {
+                await Task.Run(() => selPattern.Select(), ct);
+                return (true, $"UIA SelectionItemPattern.Select ('{tabLabel}')", null);
+            }
+
+            if (tabElement.TryGetCurrentPattern(InvokePattern.Pattern, out object? invObj)
+                && invObj is InvokePattern invPattern)
+            {
+                await Task.Run(() => invPattern.Invoke(), ct);
+                return (true, $"UIA InvokePattern.Invoke ('{tabLabel}')", null);
+            }
+
+            // Fallback PostMessage click tọa độ client (bấm lệch trái một chút để không bấm nhầm nút cờ bên phải tab!)
+            Rect rect = tabElement.Current.BoundingRectangle;
+            if (!rect.IsEmpty && rect.Width > 0 && rect.Height > 0)
+            {
+                int sx = (int)(rect.Left + Math.Min(28.0, rect.Width * 0.35));
+                int sy = (int)(rect.Top + rect.Height / 2.0);
+                var pt = new User32.POINT { X = sx, Y = sy };
+                if (User32.ScreenToClient(windowHwnd, ref pt))
+                {
+                    IntPtr lParam = User32.MakeLParam(pt.X, pt.Y);
+                    User32.PostMessage(windowHwnd, User32.WM_MOUSEMOVE, IntPtr.Zero, lParam);
+                    bool down = User32.PostMessage(windowHwnd, User32.WM_LBUTTONDOWN, (IntPtr)User32.MK_LBUTTON, lParam);
+                    await Task.Delay(30, ct);
+                    bool up = User32.PostMessage(windowHwnd, User32.WM_LBUTTONUP, IntPtr.Zero, lParam);
+                    if (down && up)
+                        return (true, $"PostMessage Tab @ Client({pt.X},{pt.Y}) ('{tabLabel}')", null);
+                }
+            }
+
+            return (false, "UIA", $"Không thể chọn tab '{tabLabel}'.");
+        }
+        catch (Exception ex)
+        {
+            return (false, "UIA", $"Lỗi chọn tab '{tabLabel}': {ex.Message}");
+        }
+    }
+
+    public enum CheckBoxEnsureStatus
+    {
+        NotFound,
+        AlreadyChecked,
+        NewlyChecked,
+        Failed
+    }
+
+    /// <summary>
+    /// Tìm hộp kiểm (CheckBox) theo tên trên cửa sổ WPF; nếu chưa được tick thì tick chọn chạy ngầm (KHÔNG chiếm chuột).
+    /// </summary>
+    public static async Task<(CheckBoxEnsureStatus Status, string Detail)> EnsureCheckBoxCheckedAsync(
+        IntPtr windowHwnd,
+        string checkBoxText,
+        CancellationToken ct)
+    {
+        string targetNorm = ProcessWindowScanner.NormalizeControlText(checkBoxText);
+
+        var cbEl = await Task.Run(() => FindCheckBoxByName(windowHwnd, targetNorm), ct);
+        if (cbEl is null)
+            return (CheckBoxEnsureStatus.NotFound, $"Không thấy CheckBox '{checkBoxText}'.");
+
+        try
+        {
+            if (cbEl.TryGetCurrentPattern(TogglePattern.Pattern, out object? togObj)
+                && togObj is TogglePattern tp)
+            {
+                if (tp.Current.ToggleState == ToggleState.On)
+                    return (CheckBoxEnsureStatus.AlreadyChecked, "Đã được tick sẵn (ToggleState=On).");
+
+                await Task.Run(() => tp.Toggle(), ct);
+                await Task.Delay(60, ct);
+
+                if (tp.Current.ToggleState == ToggleState.On)
+                    return (CheckBoxEnsureStatus.NewlyChecked, "Đã tick chọn thành công (UIA TogglePattern).");
+
+                // Nếu vẫn chưa thành On (trường hợp Indeterminate hoặc handler cần click) -> dự phòng PostMessage click ô tick
+                if (await TryPostClickCheckBoxAsync(windowHwnd, cbEl, ct))
+                {
+                    await Task.Delay(60, ct);
+                    if (tp.Current.ToggleState == ToggleState.On)
+                        return (CheckBoxEnsureStatus.NewlyChecked, "Đã tick chọn thành công (PostMessage dự phòng).");
+                }
+
+                return (CheckBoxEnsureStatus.Failed, $"Đã gửi Toggle nhưng trạng thái vẫn là {tp.Current.ToggleState}.");
+            }
+
+            // Fallback nếu không có TogglePattern: gửi PostMessage click ô vuông bên trái
+            if (await TryPostClickCheckBoxAsync(windowHwnd, cbEl, ct))
+                return (CheckBoxEnsureStatus.NewlyChecked, "Đã gửi click ngầm (PostMessage).");
+
+            return (CheckBoxEnsureStatus.Failed, "CheckBox không hỗ trợ TogglePattern và không lấy được tọa độ.");
+        }
+        catch (Exception ex)
+        {
+            return (CheckBoxEnsureStatus.Failed, $"Lỗi xử lý CheckBox '{checkBoxText}': {ex.Message}");
+        }
+    }
+
+    private static AutomationElement? FindCheckBoxByName(IntPtr windowHwnd, string targetNorm)
+    {
+        try
+        {
+            AutomationElement? root = AutomationElement.FromHandle(windowHwnd);
+            if (root is null)
+                return null;
+
+            var cond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox);
+            var found = root.FindAll(TreeScope.Descendants, cond);
+
+            AutomationElement? fallback = null;
+            foreach (AutomationElement el in found)
+            {
+                try
+                {
+                    string norm = ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(el));
+                    if (string.IsNullOrWhiteSpace(norm))
+                        continue;
+
+                    if (string.Equals(norm, targetNorm, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!el.Current.IsOffscreen)
+                            return el;
+                        fallback ??= el;
+                    }
+                    else if (fallback is null && targetNorm.Length >= 6
+                        && norm.Contains(targetNorm, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (!el.Current.IsOffscreen)
+                            fallback = el;
+                    }
+                }
+                catch { }
+            }
+
+            return fallback;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static async Task<bool> TryPostClickCheckBoxAsync(IntPtr windowHwnd, AutomationElement cbEl, CancellationToken ct)
+    {
+        Rect rect = cbEl.Current.BoundingRectangle;
+        if (rect.IsEmpty || rect.Width <= 0 || rect.Height <= 0)
+            return false;
+
+        int sx = (int)(rect.Left + Math.Min(10.0, rect.Width / 2.0));
+        int sy = (int)(rect.Top + rect.Height / 2.0);
+        var pt = new User32.POINT { X = sx, Y = sy };
+        if (!User32.ScreenToClient(windowHwnd, ref pt))
+            return false;
+
+        IntPtr lParam = User32.MakeLParam(pt.X, pt.Y);
+        User32.PostMessage(windowHwnd, User32.WM_MOUSEMOVE, IntPtr.Zero, lParam);
+        bool down = User32.PostMessage(windowHwnd, User32.WM_LBUTTONDOWN, (IntPtr)User32.MK_LBUTTON, lParam);
+        await Task.Delay(30, ct);
+        bool up = User32.PostMessage(windowHwnd, User32.WM_LBUTTONUP, IntPtr.Zero, lParam);
+        return down && up;
     }
 
     #endregion

@@ -91,6 +91,7 @@ public sealed class MainForm : Form
     private Button _btnAllaAllMenu = null!;
     private Button _btnAllaSettingAuto = null!;
     private Button _btnAllaQuickSaveF2 = null!;
+    private Button _btnAllaShop = null!;
     private Label _lblAllaHint = null!;
 
     // Khu vực 4: Tự động Thay Team theo lịch trình (Chế độ Luân phiên / Chế độ Thủ công)
@@ -1204,17 +1205,18 @@ public sealed class MainForm : Form
         secondRowGrid.Controls.Add(_btnAllaSpecial, 1, 0);
         panel.Controls.Add(secondRowGrid, 0, 1);
 
-        // Hàng 3: Nút Tất cả | Nút Setting Tự Động | Nút Lưu Nhanh (F2)
+        // Hàng 3: Nút Tất cả | Nút Setting Tự Động | Nút Lưu Nhanh (F2) | Nút Shop
         var thirdRowGrid = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             Height = 32,
-            ColumnCount = 3,
+            ColumnCount = 4,
             Margin = new Padding(0, 0, 0, 6)
         };
-        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
-        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38));
+        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 22));
         thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32));
+        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 27));
+        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 19));
 
         _btnAllaAllMenu = MakeCoreAllaButton("📋 Tất cả", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
         _btnAllaAllMenu.Margin = new Padding(0, 0, 4, 0);
@@ -1223,17 +1225,21 @@ public sealed class MainForm : Form
         _btnAllaSettingAuto.Margin = new Padding(2, 0, 4, 0);
 
         _btnAllaQuickSaveF2 = MakeCoreAllaButton("💾 Lưu Nhanh (F2)", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
-        _btnAllaQuickSaveF2.Margin = new Padding(2, 0, 0, 0);
+        _btnAllaQuickSaveF2.Margin = new Padding(2, 0, 4, 0);
+
+        _btnAllaShop = MakeCoreAllaButton("🛒 Shop", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
+        _btnAllaShop.Margin = new Padding(2, 0, 0, 0);
 
         thirdRowGrid.Controls.Add(_btnAllaAllMenu, 0, 0);
         thirdRowGrid.Controls.Add(_btnAllaSettingAuto, 1, 0);
         thirdRowGrid.Controls.Add(_btnAllaQuickSaveF2, 2, 0);
+        thirdRowGrid.Controls.Add(_btnAllaShop, 3, 0);
         panel.Controls.Add(thirdRowGrid, 0, 2);
 
         // Ghi chú ngắn gọn
         _lblAllaHint = new Label
         {
-            Text = $"• 'Log All' {DefaultLogAllDelaySec}s/app | 'Đặc biệt': 5s → 5s → 60s | 'Setting Tự Động': đồng bộ ngầm Click & Shift+Click không chiếm chuột | 'Lưu Nhanh (F2)': bấm nút hoặc gửi phím F2.",
+            Text = $"• 'Log All' {DefaultLogAllDelaySec}s/app | 'Đặc biệt': 5s→5s→60s | 'Setting': đồng bộ ngầm Click/Shift+Click | 'Shop': tự duyệt toàn bộ tab đội hình & tick 'Tự động mua Vé Dị Giới'.",
             AutoSize = true,
             MaximumSize = new Size(560, 0),
             ForeColor = ThemeColors.TextSecondary,
@@ -1428,6 +1434,7 @@ public sealed class MainForm : Form
         _btnAllaAllMenu.Click += async (_, _) => await ToggleAllMenuMirrorAsync();
         _btnAllaSettingAuto.Click += async (_, _) => await ToggleSettingAutoMirrorAsync();
         _btnAllaQuickSaveF2.Click += async (_, _) => await ExecuteQuickSaveF2Async();
+        _btnAllaShop.Click += async (_, _) => await ExecuteShopAutoTicketAsync();
 
         _btnBrowseConfigBank.Click += (_, _) => BrowseConfigBankFolder();
         _btnScanConfigBank.Click += (_, _) => RefreshConfigBankFiles(logDetails: true);
@@ -1577,7 +1584,7 @@ public sealed class MainForm : Form
     {
         int sec = CurrentLogAllDelaySec;
         _btnAllaLogAll.Text = $"Log All ({sec}s)";
-        _lblAllaHint.Text = $"• 'Log All' {sec}s/app | 'Đặc biệt': 5s → 5s → 60s | 'Setting Tự Động': đồng bộ ngầm Click & Shift+Click không chiếm chuột | 'Lưu Nhanh (F2)': bấm nút hoặc gửi phím F2.";
+        _lblAllaHint.Text = $"• 'Log All' {sec}s/app | 'Đặc biệt': 5s→5s→60s | 'Setting': đồng bộ ngầm Click/Shift+Click | 'Shop': tự duyệt toàn bộ tab đội hình & tick 'Tự động mua Vé Dị Giới'.";
         _lblScheduleFlowSummary.Text = $"Quy trình: 1. Dừng Train → Chờ 1p → 2. Dis All → 3. Tải Config Bank → 4. Log All ({sec}s/app) [+ 5. Đặc biệt nếu mốc có chọn]";
     }
 
@@ -3650,6 +3657,178 @@ public sealed class MainForm : Form
         }
     }
 
+    private async Task ExecuteShopAutoTicketAsync()
+    {
+        if (!EnsureControllingActive())
+            return;
+
+        var targets = GetControlledWindows();
+        if (targets.Count == 0)
+        {
+            SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để chạy quy trình Shop.", ThemeColors.Warning);
+            return;
+        }
+
+        _inputCts?.Cancel();
+        _inputCts = new CancellationTokenSource();
+        CancellationToken ct = _inputCts.Token;
+
+        ToggleAllaButtons(false);
+        int delayMs = (int)_numWindowDelayMs.Value;
+        int totalTabsChecked = 0;
+        int newlyCheckedCount = 0;
+        int alreadyCheckedCount = 0;
+        int errorCount = 0;
+
+        const string targetCheckBoxName = "Tự động mua Vé Dị Giới";
+        DebugLogger.Info($"================ BẮT ĐẦU QUY TRÌNH 'SHOP' ({targetCheckBoxName}) TRÊN {targets.Count} TIẾN TRÌNH ================");
+
+        try
+        {
+            for (int p = 0; p < targets.Count; p++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var target = targets[p];
+
+                if (!Native.User32.IsWindow(target.Hwnd))
+                {
+                    errorCount++;
+                    DebugLogger.Warn($"[Shop] Tiến trình [{p + 1}/{targets.Count}] PID={target.ProcessId}: Cửa sổ không còn tồn tại.");
+                    continue;
+                }
+
+                if (Native.User32.IsIconic(target.Hwnd))
+                {
+                    Native.User32.ShowWindow(target.Hwnd, Native.User32.SW_RESTORE);
+                    await Task.Delay(120, ct);
+                }
+
+                SetStatus($"[Shop] Tiến trình [{p + 1}/{targets.Count}] PID {target.ProcessId}: Đang quét các tab đội hình...", ThemeColors.Primary);
+                var teamTabs = await Task.Run(() => UiAutomationHelper.FindTeamMemberTabs(target.Hwnd), ct);
+                DebugLogger.Info($"[Shop] Tiến trình [{p + 1}/{targets.Count}] PID={target.ProcessId} ({target.Title}): Tìm thấy {teamTabs.Count} tab đội hình [{string.Join(", ", teamTabs.Select(t => t.NormalizedName))}].");
+
+                if (teamTabs.Count == 0)
+                {
+                    // Dự phòng nếu không quét được hàng tab đội hình -> kiểm tra ngay tab đang hiển thị
+                    totalTabsChecked++;
+                    var (st, detail) = await EnsureShopTicketOnCurrentTabAsync(target.Hwnd, targetCheckBoxName, ct);
+                    if (st == UiAutomationHelper.CheckBoxEnsureStatus.NewlyChecked)
+                        newlyCheckedCount++;
+                    else if (st == UiAutomationHelper.CheckBoxEnsureStatus.AlreadyChecked)
+                        alreadyCheckedCount++;
+                    else
+                        errorCount++;
+
+                    DebugLogger.Info($"[Shop] PID={target.ProcessId} (Tab hiện tại): {st} - {detail}");
+                }
+                else
+                {
+                    for (int t = 0; t < teamTabs.Count; t++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var tab = teamTabs[t];
+                        totalTabsChecked++;
+
+                        SetStatus($"[Shop] Tiến trình [{p + 1}/{targets.Count}] PID {target.ProcessId} — Tab [{t + 1}/{teamTabs.Count}] '{tab.NormalizedName}'...", ThemeColors.Primary);
+
+                        // 1. Chuyển sang tab đội hình hiện tại (chạy ngầm, không chiếm chuột)
+                        var (selOk, selMethod, selErr) = await UiAutomationHelper.SelectTabElementAsync(target.Hwnd, tab.Element, tab.NormalizedName, ct);
+                        if (!selOk)
+                        {
+                            errorCount++;
+                            DebugLogger.Warn($"[Shop] PID={target.ProcessId} Tab [{t + 1}/{teamTabs.Count}] '{tab.NormalizedName}': Không chuyển được tab -> {selErr}");
+                            continue;
+                        }
+
+                        await Task.Delay(150, ct);
+
+                        // 2. Mở Thông báo & Chat -> Shop (nếu chưa hiện) và tick "Tự động mua Vé Dị Giới" nếu đang bỏ trống
+                        var (st, detail) = await EnsureShopTicketOnCurrentTabAsync(target.Hwnd, targetCheckBoxName, ct);
+                        if (st == UiAutomationHelper.CheckBoxEnsureStatus.NewlyChecked)
+                        {
+                            newlyCheckedCount++;
+                            DebugLogger.Info($"[Shop] PID={target.ProcessId} Tab [{t + 1}/{teamTabs.Count}] '{tab.NormalizedName}' ({selMethod}): MỚI TICK -> {detail}");
+                        }
+                        else if (st == UiAutomationHelper.CheckBoxEnsureStatus.AlreadyChecked)
+                        {
+                            alreadyCheckedCount++;
+                            DebugLogger.Debug($"[Shop] PID={target.ProcessId} Tab [{t + 1}/{teamTabs.Count}] '{tab.NormalizedName}': ĐÃ TICK SẴN -> {detail}");
+                        }
+                        else
+                        {
+                            errorCount++;
+                            DebugLogger.Warn($"[Shop] PID={target.ProcessId} Tab [{t + 1}/{teamTabs.Count}] '{tab.NormalizedName}': LỖI ({st}) -> {detail}");
+                        }
+
+                        if (t < teamTabs.Count - 1)
+                            await Task.Delay(100, ct);
+                    }
+                }
+
+                if (delayMs > 0 && p < targets.Count - 1)
+                    await Task.Delay(delayMs, ct);
+            }
+
+            DebugLogger.Info($"================ HOÀN TẤT 'SHOP': {targets.Count} tiến trình, {totalTabsChecked} tab (Mới tick: {newlyCheckedCount}, Đã tick sẵn: {alreadyCheckedCount}, Lỗi: {errorCount}) ================");
+
+            if (errorCount == 0)
+            {
+                SetStatus($"Hoàn tất Shop ({targets.Count} tiến trình / {totalTabsChecked} tab): Mới tick {newlyCheckedCount}, Đã bật sẵn {alreadyCheckedCount}!", ThemeColors.Success);
+            }
+            else
+            {
+                SetStatus($"Xong Shop ({targets.Count} tiến trình / {totalTabsChecked} tab): Mới tick {newlyCheckedCount}, Đã bật {alreadyCheckedCount}, {errorCount} lỗi (xem Debug).", ThemeColors.Warning);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            DebugLogger.Warn("[Shop] Đã hủy giữa chừng quy trình Shop.");
+            SetStatus("Đã dừng quy trình Shop.", ThemeColors.Warning);
+        }
+        catch (Exception ex)
+        {
+            DebugLogger.Error($"[Shop] Lỗi ngoại lệ: {ex.Message}");
+            SetStatus($"Lỗi quy trình Shop: {ex.Message}", ThemeColors.Danger);
+        }
+        finally
+        {
+            ToggleAllaButtons(true);
+        }
+    }
+
+    private static async Task<(UiAutomationHelper.CheckBoxEnsureStatus Status, string Detail)> EnsureShopTicketOnCurrentTabAsync(
+        IntPtr windowHwnd,
+        string checkBoxName,
+        CancellationToken ct)
+    {
+        // 1. Kiểm tra ngay xem hộp kiểm đã hiển thị sẵn ở tab Shop chưa
+        var check1 = await UiAutomationHelper.EnsureCheckBoxCheckedAsync(windowHwnd, checkBoxName, ct);
+        if (check1.Status != UiAutomationHelper.CheckBoxEnsureStatus.NotFound)
+            return check1;
+
+        // 2. Chưa thấy -> thử chuyển sang sub-tab "Shop"
+        var (shopOk, _, _) = await UiAutomationHelper.SelectTabOrClickAsync(windowHwnd, "Shop", ct);
+        if (shopOk)
+        {
+            await Task.Delay(160, ct);
+            var check2 = await UiAutomationHelper.EnsureCheckBoxCheckedAsync(windowHwnd, checkBoxName, ct);
+            if (check2.Status != UiAutomationHelper.CheckBoxEnsureStatus.NotFound)
+                return check2;
+        }
+
+        // 3. Nếu vẫn chưa thấy "Shop" (vì tab đội hình này đang mở Nhiệm Vụ / Thùng đồ...) -> chọn "Thông báo & Chat" trước rồi chọn "Shop"
+        var (chatOk, _, _) = await UiAutomationHelper.SelectTabOrClickAsync(windowHwnd, "Thông báo & Chat", ct);
+        if (chatOk)
+        {
+            await Task.Delay(140, ct);
+            await UiAutomationHelper.SelectTabOrClickAsync(windowHwnd, "Shop", ct);
+            await Task.Delay(170, ct);
+            return await UiAutomationHelper.EnsureCheckBoxCheckedAsync(windowHwnd, checkBoxName, ct);
+        }
+
+        return (UiAutomationHelper.CheckBoxEnsureStatus.NotFound, $"Không tìm thấy tab 'Thông báo & Chat' / 'Shop' hoặc hộp kiểm '{checkBoxName}'.");
+    }
+
     private void ToggleAllaButtons(bool enabled)
     {
         _btnAllaLogAll.Enabled = enabled;
@@ -3661,6 +3840,7 @@ public sealed class MainForm : Form
         _btnAllaAllMenu.Enabled = enabled;
         _btnAllaSettingAuto.Enabled = enabled;
         _btnAllaQuickSaveF2.Enabled = enabled;
+        _btnAllaShop.Enabled = enabled;
     }
 
     private async Task CheckUpdateSilentlyOnStartupAsync()
