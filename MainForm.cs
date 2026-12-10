@@ -12,7 +12,7 @@ public sealed class MainForm : Form
     private static readonly string AppVersion = UpdateService.GetCurrentVersionTag();
     private const int MaxUiDebugLines = 400;
     private const int DefaultWindowDelayMs = 700;
-    private const int DefaultLogAllDelaySec = 15;
+    private const int DefaultLogAllDelaySec = 20;
 
     private readonly LauncherService _launcherService = new();
     private readonly ProcessWindowScanner _windowScanner = new();
@@ -46,6 +46,7 @@ public sealed class MainForm : Form
     private Label _lblSelectedBadge = null!;
     private Label _lblAdminBadge = null!;
     private Button _btnCheckUpdate = null!;
+    private Label _lblUpdateNotice = null!;
 
     // Khu vực 1: Khởi chạy ứng dụng
     private TextBox _txtExePath = null!;
@@ -144,6 +145,7 @@ public sealed class MainForm : Form
             TryLoadSavedConfigBankPath();
             TryLoadSavedManualConfigBankPath();
             TryLoadSavedRotationSlots();
+            _ = CheckUpdateSilentlyOnStartupAsync();
             if (!TryLoadSavedExePath())
             {
                 await StartAutoFindExeAsync();
@@ -254,6 +256,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Left,
             AutoSize = true,
             WrapContents = false,
+            BackColor = Color.Transparent,
             Padding = new Padding(0, 2, 0, 0)
         };
 
@@ -262,6 +265,7 @@ public sealed class MainForm : Form
             Text = "Bot Manager",
             Font = new Font("Segoe UI", 13f, FontStyle.Bold),
             ForeColor = Color.White,
+            BackColor = Color.Transparent,
             AutoSize = true,
             Margin = new Padding(0, 1, 8, 0)
         };
@@ -270,8 +274,8 @@ public sealed class MainForm : Form
         {
             Text = AppVersion,
             AutoSize = true,
-            BackColor = Color.FromArgb(30, 41, 59),
-            ForeColor = Color.FromArgb(148, 163, 184),
+            BackColor = Color.FromArgb(30, 58, 138),
+            ForeColor = Color.FromArgb(219, 234, 254),
             Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
             Padding = new Padding(7, 3, 7, 3),
             Margin = new Padding(0, 3, 0, 0)
@@ -282,10 +286,10 @@ public sealed class MainForm : Form
 
         _btnCheckUpdate = new Button
         {
-            Text = "🔄 Cập nhật",
+            Text = "⬆ Cập nhật",
             AutoSize = true,
             Height = 24,
-            BackColor = Color.FromArgb(37, 99, 235),
+            BackColor = Color.FromArgb(29, 78, 216),
             ForeColor = Color.White,
             FlatStyle = FlatStyle.Flat,
             Cursor = Cursors.Hand,
@@ -294,9 +298,22 @@ public sealed class MainForm : Form
             Margin = new Padding(8, 2, 0, 0),
             UseVisualStyleBackColor = false
         };
-        _btnCheckUpdate.FlatAppearance.BorderSize = 0;
-        _btnCheckUpdate.FlatAppearance.MouseOverBackColor = Color.FromArgb(29, 78, 216);
+        _btnCheckUpdate.FlatAppearance.BorderSize = 1;
+        _btnCheckUpdate.FlatAppearance.BorderColor = Color.FromArgb(147, 197, 253);
+        _btnCheckUpdate.FlatAppearance.MouseOverBackColor = Color.FromArgb(30, 64, 175);
         titleFlow.Controls.Add(_btnCheckUpdate);
+
+        _lblUpdateNotice = new Label
+        {
+            Text = string.Empty,
+            Visible = false,
+            AutoSize = true,
+            BackColor = Color.Transparent,
+            ForeColor = Color.FromArgb(254, 240, 138),
+            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
+            Margin = new Padding(8, 6, 0, 0)
+        };
+        titleFlow.Controls.Add(_lblUpdateNotice);
 
         var badgeFlow = new FlowLayoutPanel
         {
@@ -304,6 +321,7 @@ public sealed class MainForm : Form
             AutoSize = true,
             FlowDirection = FlowDirection.RightToLeft,
             WrapContents = false,
+            BackColor = Color.Transparent,
             Padding = new Padding(0, 3, 0, 0)
         };
 
@@ -759,7 +777,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Top,
             AutoSize = true,
             ColumnCount = 1,
-            RowCount = 5
+            RowCount = 6
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
@@ -852,9 +870,56 @@ public sealed class MainForm : Form
             Height = 8,
             Style = ProgressBarStyle.Continuous,
             Value = 0,
-            Margin = new Padding(0, 2, 0, 0)
+            Margin = new Padding(0, 2, 0, 6)
         };
         layout.Controls.Add(_launchProgress, 0, 4);
+
+        // Hàng 5: Kích cỡ & Xếp chồng cửa sổ (gộp gọn vào Khu vực 1)
+        var sizeRow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = true,
+            Padding = new Padding(0),
+            Margin = new Padding(0, 2, 0, 0)
+        };
+
+        _cmbWindowSizePreset = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 128,
+            Margin = new Padding(0, 2, 6, 0)
+        };
+        _cmbWindowSizePreset.Items.AddRange(
+        [
+            "1800 × 800",
+            "1920 × 1080",
+            "1600 × 900",
+            "1280 × 720",
+            "Toàn màn hình",
+            "Tùy chọn (W × H)..."
+        ]);
+        _cmbWindowSizePreset.SelectedIndex = 0;
+
+        _numCustomW = CreateNumeric(200, 7680, 1800, 58);
+        _numCustomH = CreateNumeric(150, 4320, 800, 58);
+        _lblCustomSizeX = MakeFieldLabel("×");
+        _numCustomW.Visible = false;
+        _numCustomH.Visible = false;
+        _lblCustomSizeX.Visible = false;
+
+        _btnApplyWindowSize = MakeCompactControlButton("Áp dụng size", ThemeColors.Primary, Color.White, ThemeColors.PrimaryHover);
+        _btnArrangeCascade = MakeCompactControlButton("❐ Xếp chồng", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary, ThemeColors.SecondaryBtnHover, hasBorder: true);
+
+        sizeRow.Controls.Add(MakeFieldLabel("Kích cỡ:"));
+        sizeRow.Controls.Add(_cmbWindowSizePreset);
+        sizeRow.Controls.Add(_numCustomW);
+        sizeRow.Controls.Add(_lblCustomSizeX);
+        sizeRow.Controls.Add(_numCustomH);
+        sizeRow.Controls.Add(_btnApplyWindowSize);
+        sizeRow.Controls.Add(_btnArrangeCascade);
+        layout.Controls.Add(sizeRow, 0, 5);
 
         card.Body.Controls.Add(layout);
         return card;
@@ -968,79 +1033,22 @@ public sealed class MainForm : Form
 
     private SectionCard BuildWindowControlSection()
     {
-        var card = new SectionCard("3. ĐIỀU KHIỂN CỬA SỔ & BOT", ThemeColors.Primary, fillBody: true)
+        var card = new SectionCard("3. ĐIỀU KHIỂN BOT", ThemeColors.Primary, fillBody: true)
         {
             Dock = DockStyle.Fill,
             Margin = new Padding(0)
         };
         card.Body.AutoScroll = true;
 
-        // VÙNG A: Kích cỡ cửa sổ (Hộp sổ xuống) & Xếp chồng gọn nhẹ
-        var sizeRow = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = true,
-            Padding = new Padding(0, 0, 0, 3)
-        };
-
-        _cmbWindowSizePreset = new ComboBox
-        {
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            Width = 158,
-            Margin = new Padding(0, 2, 6, 0)
-        };
-        _cmbWindowSizePreset.Items.AddRange(
-        [
-            "1800 × 800 (Gợi ý)",
-            "1920 × 1080",
-            "1600 × 900",
-            "1280 × 720",
-            "Toàn màn hình",
-            "Tùy chọn (W × H)..."
-        ]);
-        _cmbWindowSizePreset.SelectedIndex = 0;
-
-        _numCustomW = CreateNumeric(200, 7680, 1800, 60);
-        _numCustomH = CreateNumeric(150, 4320, 800, 60);
-        _lblCustomSizeX = MakeFieldLabel("×");
-        _numCustomW.Visible = false;
-        _numCustomH.Visible = false;
-        _lblCustomSizeX.Visible = false;
-
-        _btnApplyWindowSize = MakeCompactControlButton("Áp dụng size", ThemeColors.Primary, Color.White, ThemeColors.PrimaryHover);
-        _btnArrangeCascade = MakeCompactControlButton("❐ Xếp chồng", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary, ThemeColors.SecondaryBtnHover, hasBorder: true);
-
-        sizeRow.Controls.Add(MakeFieldLabel("Kích cỡ:"));
-        sizeRow.Controls.Add(_cmbWindowSizePreset);
-        sizeRow.Controls.Add(_numCustomW);
-        sizeRow.Controls.Add(_lblCustomSizeX);
-        sizeRow.Controls.Add(_numCustomH);
-        sizeRow.Controls.Add(_btnApplyWindowSize);
-        sizeRow.Controls.Add(_btnArrangeCascade);
-
-        // VÙNG B: Trạng thái cửa sổ & Cài đặt Delay giữa các tiến trình
+        // VÙNG A: Cài đặt Delay giữa các tiến trình & Log All (giây)
         var topActionRow = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             WrapContents = true,
-            Padding = new Padding(0, 1, 0, 2)
+            Padding = new Padding(0, 0, 0, 2)
         };
-
-        topActionRow.Controls.Add(MakeActionButton("Khôi phục", () => RunWindowAction(WindowAction.Restore)));
-        topActionRow.Controls.Add(MakeActionButton("Thu nhỏ", () => RunWindowAction(WindowAction.Minimize)));
-        topActionRow.Controls.Add(MakeActionButton("Phóng to", () => RunWindowAction(WindowAction.Maximize)));
-        topActionRow.Controls.Add(MakeActionButton("Đưa lên", () => RunWindowAction(WindowAction.BringToFront)));
-        topActionRow.Controls.Add(MakeActionButton("Ẩn", () => RunWindowAction(WindowAction.Hide)));
-        topActionRow.Controls.Add(MakeActionButton("Hiện", () => RunWindowAction(WindowAction.Show)));
-
-        var btnClose = MakeCompactControlButton("✕ Đóng", ThemeColors.Danger, Color.White, Color.FromArgb(185, 28, 28));
-        btnClose.Margin = new Padding(0, 1, 10, 2);
-        btnClose.Click += (_, _) => RunWindowAction(WindowAction.Close, confirmClose: true);
-        topActionRow.Controls.Add(btnClose);
 
         _numWindowDelayMs = CreateNumeric(0, 60000, DefaultWindowDelayMs, 62);
         _numLogAllDelaySec = CreateNumeric(1, 300, DefaultLogAllDelaySec, 52);
@@ -1116,8 +1124,6 @@ public sealed class MainForm : Form
         card.Body.Controls.Add(configBankRow);
         card.Body.Controls.Add(MakeDivider());
         card.Body.Controls.Add(topActionRow);
-        card.Body.Controls.Add(MakeDivider());
-        card.Body.Controls.Add(sizeRow);
         return card;
     }
 
@@ -3466,6 +3472,30 @@ public sealed class MainForm : Form
         _btnAllaSpecial.Enabled = enabled;
     }
 
+    private async Task CheckUpdateSilentlyOnStartupAsync()
+    {
+        string? repo = UpdateService.LoadSavedRepo();
+        if (string.IsNullOrEmpty(repo))
+            return;
+
+        try
+        {
+            var result = await UpdateService.CheckForUpdateAsync(repo);
+            if (IsDisposed)
+                return;
+
+            if (string.IsNullOrEmpty(result.ErrorMessage) && result.HasUpdate)
+            {
+                _lblUpdateNotice.Text = $"• Có phiên bản mới ({result.LatestVersion})";
+                _lblUpdateNotice.Visible = true;
+            }
+        }
+        catch
+        {
+            // Bỏ qua lỗi mạng khi kiểm tra ngầm lúc khởi động
+        }
+    }
+
     private async Task CheckAndApplyUpdateAsync()
     {
         string? repo = UpdateService.LoadSavedRepo();
@@ -3504,6 +3534,7 @@ public sealed class MainForm : Form
 
             if (!result.HasUpdate)
             {
+                _lblUpdateNotice.Visible = false;
                 SetStatus($"Bạn đang dùng phiên bản mới nhất ({result.CurrentVersion}).", ThemeColors.Success);
                 MessageBox.Show(
                     this,
@@ -3550,7 +3581,7 @@ public sealed class MainForm : Form
             if (!IsDisposed)
             {
                 _btnCheckUpdate.Enabled = true;
-                _btnCheckUpdate.Text = "🔄 Cập nhật";
+                _btnCheckUpdate.Text = "⬆ Cập nhật";
             }
         }
     }
