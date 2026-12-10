@@ -4,21 +4,47 @@ namespace BotManager.UI;
 
 public static class ThemeColors
 {
-    public static readonly Color PageBackground = Color.FromArgb(241, 245, 249);      // Slate 100
-    public static readonly Color CardBackground = Color.White;
-    public static readonly Color CardHeaderBg = Color.FromArgb(248, 250, 252);        // Slate 50
-    public static readonly Color Border = Color.FromArgb(203, 213, 225);              // Slate 300
+    // 50% Trắng | 30% Xám trắng | 20% Xanh dương gradient nhẹ
+    public static readonly Color PageBackground = Color.FromArgb(243, 244, 246);      // Gray 100 (xám trắng)
+    public static readonly Color CardBackground = Color.White;                         // Trắng
+    public static readonly Color CardHeaderBg = Color.FromArgb(248, 250, 252);        // Slate 50 (xám trắng)
+    public static readonly Color Border = Color.FromArgb(226, 232, 240);              // Slate 200 (viền mảnh)
     public static readonly Color TextPrimary = Color.FromArgb(15, 23, 42);            // Slate 900
-    public static readonly Color TextSecondary = Color.FromArgb(71, 85, 105);         // Slate 600
+    public static readonly Color TextSecondary = Color.FromArgb(100, 116, 139);       // Slate 500
     public static readonly Color Primary = Color.FromArgb(37, 99, 235);               // Blue 600
+    public static readonly Color PrimaryLight = Color.FromArgb(59, 130, 246);         // Blue 500
+    public static readonly Color PrimaryDark = Color.FromArgb(30, 64, 175);           // Blue 800
     public static readonly Color PrimaryHover = Color.FromArgb(29, 78, 216);          // Blue 700
-    public static readonly Color Success = Color.FromArgb(22, 163, 74);               // Green 600
-    public static readonly Color Warning = Color.FromArgb(217, 119, 6);               // Amber 600
-    public static readonly Color Danger = Color.FromArgb(220, 38, 38);                // Red 600
-    public static readonly Color SecondaryBtnBg = Color.FromArgb(241, 245, 249);      // Slate 100
-    public static readonly Color SecondaryBtnHover = Color.FromArgb(226, 232, 240);   // Slate 200
+    public static readonly Color Success = Color.FromArgb(37, 99, 235);               // Đồng bộ xanh dương hiện đại
+    public static readonly Color Warning = Color.FromArgb(71, 85, 105);               // Xám đậm tinh tế
+    public static readonly Color Danger = Color.FromArgb(220, 38, 38);                // Red 600 (chỉ dùng cho Hủy/Đóng)
+    public static readonly Color SecondaryBtnBg = Color.FromArgb(248, 250, 252);      // Xám trắng
+    public static readonly Color SecondaryBtnHover = Color.FromArgb(241, 245, 249);   // Slate 100
     public static readonly Color GridAltRow = Color.FromArgb(248, 250, 252);
     public static readonly Color GridSelect = Color.FromArgb(219, 234, 254);          // Blue 100
+}
+
+public sealed class GradientPanel : Panel
+{
+    public Color StartColor { get; set; } = ThemeColors.PrimaryDark;
+    public Color EndColor { get; set; } = ThemeColors.PrimaryLight;
+
+    public GradientPanel()
+    {
+        DoubleBuffered = true;
+    }
+
+    protected override void OnPaintBackground(PaintEventArgs e)
+    {
+        if (Width <= 0 || Height <= 0)
+        {
+            base.OnPaintBackground(e);
+            return;
+        }
+
+        using var brush = new LinearGradientBrush(ClientRectangle, StartColor, EndColor, LinearGradientMode.Horizontal);
+        e.Graphics.FillRectangle(brush, ClientRectangle);
+    }
 }
 
 /// <summary>

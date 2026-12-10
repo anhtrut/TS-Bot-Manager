@@ -65,17 +65,13 @@ public sealed class MainForm : Form
     private CheckBox _chkOnlyAllaAi = null!;
     private ModernDataGridView _gridWindows = null!;
 
-    // Khu vực 3: Điều khiển cửa sổ
-    private NumericUpDown _numAddW = null!;
-    private NumericUpDown _numAddH = null!;
-    private NumericUpDown _numStepX = null!;
-    private NumericUpDown _numStepY = null!;
-    private NumericUpDown _numDefW = null!;
-    private NumericUpDown _numDefH = null!;
-    private Button _btnArrangeAdd = null!;
-    private Button _btnArrangeKeep = null!;
-    private Button _btnArrangeGrid = null!;
-    private Button _btnArrangeDefault = null!;
+    // Khu vực 3: Điều khiển cửa sổ (gọn, hiện đại)
+    private ComboBox _cmbWindowSizePreset = null!;
+    private NumericUpDown _numCustomW = null!;
+    private NumericUpDown _numCustomH = null!;
+    private Label _lblCustomSizeX = null!;
+    private Button _btnApplyWindowSize = null!;
+    private Button _btnArrangeCascade = null!;
 
     private NumericUpDown _numWindowDelayMs = null!;
     private NumericUpDown _numLogAllDelaySec = null!;
@@ -244,11 +240,12 @@ public sealed class MainForm : Form
 
     private Panel BuildHeaderBar()
     {
-        var header = new Panel
+        var header = new GradientPanel
         {
             Dock = DockStyle.Top,
-            Height = 48,
-            BackColor = Color.FromArgb(15, 23, 42),
+            Height = 46,
+            StartColor = ThemeColors.PrimaryDark,
+            EndColor = ThemeColors.PrimaryLight,
             Padding = new Padding(16, 8, 16, 8)
         };
 
@@ -389,7 +386,7 @@ public sealed class MainForm : Form
             Padding = new Padding(12, 0, 12, 8)
         };
 
-        var card = new SectionCard("4. TỰ ĐỘNG THAY TEAM THEO LỊCH TRÌNH", Color.FromArgb(124, 58, 237))
+        var card = new SectionCard("4. TỰ ĐỘNG THAY TEAM THEO LỊCH TRÌNH", ThemeColors.Primary)
         {
             Dock = DockStyle.Top,
             AutoSize = true,
@@ -865,7 +862,7 @@ public sealed class MainForm : Form
 
     private SectionCard BuildProcessScannerSection()
     {
-        var card = new SectionCard("2. QUÉT TIẾN TRÌNH & DANH SÁCH CỬA SỔ", ThemeColors.Success, fillBody: true)
+        var card = new SectionCard("2. QUÉT TIẾN TRÌNH & DANH SÁCH CỬA SỔ", ThemeColors.Primary, fillBody: true)
         {
             Dock = DockStyle.Fill,
             Margin = new Padding(0)
@@ -971,15 +968,15 @@ public sealed class MainForm : Form
 
     private SectionCard BuildWindowControlSection()
     {
-        var card = new SectionCard("3. ĐIỀU KHIỂN CỬA SỔ", ThemeColors.Warning, fillBody: true)
+        var card = new SectionCard("3. ĐIỀU KHIỂN CỬA SỔ & BOT", ThemeColors.Primary, fillBody: true)
         {
             Dock = DockStyle.Fill,
             Margin = new Padding(0)
         };
         card.Body.AutoScroll = true;
 
-        // VÙNG A: Kích thước & Sắp xếp cửa sổ (dùng Dock.Top trực tiếp để FlowLayoutPanel không bị khoảng trống ảo)
-        var arrangeParams = new FlowLayoutPanel
+        // VÙNG A: Kích cỡ cửa sổ (Hộp sổ xuống) & Xếp chồng gọn nhẹ
+        var sizeRow = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
@@ -988,44 +985,40 @@ public sealed class MainForm : Form
             Padding = new Padding(0, 0, 0, 3)
         };
 
-        _numAddW = CreateNumeric(-1000, 2000, 200, 56);
-        _numAddH = CreateNumeric(-1000, 2000, 200, 56);
-        _numStepX = CreateNumeric(0, 300, 30, 48);
-        _numStepY = CreateNumeric(0, 300, 32, 48);
-        _numDefW = CreateNumeric(200, 7680, 1920, 58);
-        _numDefH = CreateNumeric(150, 4320, 1080, 58);
-
-        arrangeParams.Controls.Add(MakeFieldLabel("Tăng W:"));
-        arrangeParams.Controls.Add(_numAddW);
-        arrangeParams.Controls.Add(MakeFieldLabel("H:"));
-        arrangeParams.Controls.Add(_numAddH);
-        arrangeParams.Controls.Add(MakeFieldLabel("Lệch X:"));
-        arrangeParams.Controls.Add(_numStepX);
-        arrangeParams.Controls.Add(MakeFieldLabel("Y:"));
-        arrangeParams.Controls.Add(_numStepY);
-        arrangeParams.Controls.Add(MakeFieldLabel("Mặc định:"));
-        arrangeParams.Controls.Add(_numDefW);
-        arrangeParams.Controls.Add(MakeFieldLabel("×"));
-        arrangeParams.Controls.Add(_numDefH);
-
-        var arrangeBtns = new FlowLayoutPanel
+        _cmbWindowSizePreset = new ComboBox
         {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = true,
-            Padding = new Padding(0, 0, 0, 2)
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 158,
+            Margin = new Padding(0, 2, 6, 0)
         };
+        _cmbWindowSizePreset.Items.AddRange(
+        [
+            "1800 × 800 (Gợi ý)",
+            "1920 × 1080",
+            "1600 × 900",
+            "1280 × 720",
+            "Toàn màn hình",
+            "Tùy chọn (W × H)..."
+        ]);
+        _cmbWindowSizePreset.SelectedIndex = 0;
 
-        _btnArrangeAdd = MakeCompactControlButton("⤢ Tăng cỡ & Xếp chồng", ThemeColors.Primary, Color.White, ThemeColors.PrimaryHover);
-        _btnArrangeKeep = MakeCompactControlButton("❐ Chỉ xếp chồng", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary, ThemeColors.SecondaryBtnHover, hasBorder: true);
-        _btnArrangeGrid = MakeCompactControlButton("⊞ Xếp lưới", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary, ThemeColors.SecondaryBtnHover, hasBorder: true);
-        _btnArrangeDefault = MakeCompactControlButton("⟲ Mặc định (1920×1080)", ThemeColors.Success, Color.White, Color.FromArgb(21, 128, 61));
+        _numCustomW = CreateNumeric(200, 7680, 1800, 60);
+        _numCustomH = CreateNumeric(150, 4320, 800, 60);
+        _lblCustomSizeX = MakeFieldLabel("×");
+        _numCustomW.Visible = false;
+        _numCustomH.Visible = false;
+        _lblCustomSizeX.Visible = false;
 
-        arrangeBtns.Controls.Add(_btnArrangeAdd);
-        arrangeBtns.Controls.Add(_btnArrangeKeep);
-        arrangeBtns.Controls.Add(_btnArrangeGrid);
-        arrangeBtns.Controls.Add(_btnArrangeDefault);
+        _btnApplyWindowSize = MakeCompactControlButton("Áp dụng size", ThemeColors.Primary, Color.White, ThemeColors.PrimaryHover);
+        _btnArrangeCascade = MakeCompactControlButton("❐ Xếp chồng", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary, ThemeColors.SecondaryBtnHover, hasBorder: true);
+
+        sizeRow.Controls.Add(MakeFieldLabel("Kích cỡ:"));
+        sizeRow.Controls.Add(_cmbWindowSizePreset);
+        sizeRow.Controls.Add(_numCustomW);
+        sizeRow.Controls.Add(_lblCustomSizeX);
+        sizeRow.Controls.Add(_numCustomH);
+        sizeRow.Controls.Add(_btnApplyWindowSize);
+        sizeRow.Controls.Add(_btnArrangeCascade);
 
         // VÙNG B: Trạng thái cửa sổ & Cài đặt Delay giữa các tiến trình
         var topActionRow = new FlowLayoutPanel
@@ -1124,8 +1117,7 @@ public sealed class MainForm : Form
         card.Body.Controls.Add(MakeDivider());
         card.Body.Controls.Add(topActionRow);
         card.Body.Controls.Add(MakeDivider());
-        card.Body.Controls.Add(arrangeBtns);
-        card.Body.Controls.Add(arrangeParams);
+        card.Body.Controls.Add(sizeRow);
         return card;
     }
 
@@ -1194,10 +1186,10 @@ public sealed class MainForm : Form
         mainButtonsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
         mainButtonsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
 
-        _btnAllaLogAll = MakeCoreAllaButton($"Log All ({DefaultLogAllDelaySec}s)", Color.FromArgb(241, 245, 249), ThemeColors.TextPrimary);
-        _btnAllaDisAll = MakeCoreAllaButton("Dis All", Color.FromArgb(241, 245, 249), ThemeColors.TextPrimary);
-        _btnAllaStartTrain = MakeCoreAllaButton("Chạy Train", Color.FromArgb(220, 252, 231), Color.FromArgb(21, 128, 61));
-        _btnAllaStopTrain = MakeCoreAllaButton("Dừng Train", Color.FromArgb(254, 226, 226), Color.FromArgb(185, 28, 28));
+        _btnAllaLogAll = MakeCoreAllaButton($"Log All ({DefaultLogAllDelaySec}s)", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
+        _btnAllaDisAll = MakeCoreAllaButton("Dis All", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
+        _btnAllaStartTrain = MakeCoreAllaButton("Chạy Train", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
+        _btnAllaStopTrain = MakeCoreAllaButton("Dừng Train", Color.FromArgb(254, 242, 242), ThemeColors.Danger);
 
         _btnAllaLogAll.Margin = new Padding(0, 0, 4, 0);
         _btnAllaDisAll.Margin = new Padding(2, 0, 4, 0);
@@ -1226,7 +1218,7 @@ public sealed class MainForm : Form
         _btnAllaLoadConfig.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
         _btnAllaLoadConfig.Margin = new Padding(0, 0, 4, 0);
 
-        _btnAllaSpecial = MakeCoreAllaButton("⭐ Đặc biệt (15 Acc + PBĐ)", Color.FromArgb(254, 243, 199), Color.FromArgb(146, 64, 14));
+        _btnAllaSpecial = MakeCoreAllaButton("⭐ Đặc biệt (15 Acc + PBĐ)", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
         _btnAllaSpecial.Margin = new Padding(2, 0, 0, 0);
 
         secondRowGrid.Controls.Add(_btnAllaLoadConfig, 0, 0);
@@ -1386,14 +1378,17 @@ public sealed class MainForm : Form
         _btnStartLaunch.Click += async (_, _) => await StartBatchLaunchAsync();
         _btnStopLaunch.Click += (_, _) => StopBatchLaunch();
 
-        _numDefW.ValueChanged += (_, _) => UpdateDefaultArrangeButtonLabel();
-        _numDefH.ValueChanged += (_, _) => UpdateDefaultArrangeButtonLabel();
         _numLogAllDelaySec.ValueChanged += (_, _) => UpdateLogAllDelayDisplays();
 
-        _btnArrangeAdd.Click += (_, _) => ArrangeTargets(ArrangeMode.AddSizeAndCascade);
-        _btnArrangeKeep.Click += (_, _) => ArrangeTargets(ArrangeMode.KeepSizeAndCascade);
-        _btnArrangeGrid.Click += (_, _) => ArrangeTargets(ArrangeMode.GridTile);
-        _btnArrangeDefault.Click += (_, _) => ArrangeTargets(ArrangeMode.RestoreDefault);
+        _cmbWindowSizePreset.SelectedIndexChanged += (_, _) =>
+        {
+            bool isCustom = _cmbWindowSizePreset.SelectedIndex == 5;
+            _numCustomW.Visible = isCustom;
+            _lblCustomSizeX.Visible = isCustom;
+            _numCustomH.Visible = isCustom;
+        };
+        _btnApplyWindowSize.Click += (_, _) => ApplySelectedWindowSize();
+        _btnArrangeCascade.Click += (_, _) => ArrangeTargets(ArrangeMode.KeepSizeAndCascade);
 
         _btnScanProcesses.Click += (_, _) => RefreshProcessGrid();
         _btnSelectAll.Click += (_, _) => SetAllFilteredSelection(true);
@@ -1523,9 +1518,51 @@ public sealed class MainForm : Form
     private int CurrentLogAllDelaySec => (int)_numLogAllDelaySec.Value;
     private int CurrentLogAllDelayMs => CurrentLogAllDelaySec * 1000;
 
-    private void UpdateDefaultArrangeButtonLabel()
+    private void ApplySelectedWindowSize()
     {
-        _btnArrangeDefault.Text = $"⟲ Mặc định ({(int)_numDefW.Value}×{(int)_numDefH.Value})";
+        if (!EnsureControllingActive())
+            return;
+
+        var targets = GetControlledWindows();
+        if (targets.Count == 0)
+        {
+            SetStatus("Không có cửa sổ nào đang được điều khiển!", ThemeColors.Danger);
+            return;
+        }
+
+        // Index 4: Toàn màn hình
+        if (_cmbWindowSizePreset.SelectedIndex == 4)
+        {
+            var maxRes = _windowController.ExecuteWindowAction(targets, WindowAction.Maximize);
+            SetStatus($"Đã phóng to toàn màn hình cho {maxRes.Succeeded}/{targets.Count} cửa sổ.", ThemeColors.Primary);
+            return;
+        }
+
+        (int w, int h) = _cmbWindowSizePreset.SelectedIndex switch
+        {
+            0 => (1800, 800),
+            1 => (1920, 1080),
+            2 => (1600, 900),
+            3 => (1280, 720),
+            5 => ((int)_numCustomW.Value, (int)_numCustomH.Value),
+            _ => (1800, 800)
+        };
+
+        var workArea = Screen.FromControl(this).WorkingArea;
+        var res = _windowController.ArrangeWindows(
+            targets,
+            ArrangeMode.RestoreDefault,
+            0,
+            0,
+            30,
+            32,
+            w,
+            h,
+            workArea);
+
+        BindGridRows();
+        SetStatus($"Đã đặt kích cỡ {w} × {h} cho {res.Succeeded}/{targets.Count} cửa sổ.",
+            res.Failed > 0 ? ThemeColors.Warning : ThemeColors.Primary);
     }
 
     private void UpdateLogAllDelayDisplays()
@@ -2145,12 +2182,12 @@ public sealed class MainForm : Form
         var res = _windowController.ArrangeWindows(
             targets,
             mode,
-            (int)_numAddW.Value,
-            (int)_numAddH.Value,
-            (int)_numStepX.Value,
-            (int)_numStepY.Value,
-            (int)_numDefW.Value,
-            (int)_numDefH.Value,
+            0,
+            0,
+            30,
+            32,
+            1800,
+            800,
             workArea);
 
         BindGridRows();
@@ -2162,13 +2199,7 @@ public sealed class MainForm : Form
             return;
         }
 
-        string msg = mode switch
-        {
-            ArrangeMode.RestoreDefault => $"Đã đặt {res.Succeeded} cửa sổ đang điều khiển về {(int)_numDefW.Value} × {(int)_numDefH.Value}.",
-            ArrangeMode.AddSizeAndCascade => $"Đã tăng (+{(int)_numAddW.Value}×+{(int)_numAddH.Value}px) & xếp chồng {res.Succeeded} cửa sổ đang điều khiển.",
-            ArrangeMode.GridTile => $"Đã xếp lưới {res.Succeeded} cửa sổ đang điều khiển.",
-            _ => $"Đã xếp chồng {res.Succeeded} cửa sổ đang điều khiển (giữ cỡ)."
-        };
+        string msg = $"Đã xếp chồng {res.Succeeded} cửa sổ đang điều khiển.";
 
         if (res.Failed > 0)
             msg += $" (Lỗi: {res.Failed})";
