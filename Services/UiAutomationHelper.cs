@@ -957,31 +957,12 @@ public static class UiAutomationHelper
         if (targetEl is null)
             return (false, "UIA", $"Không tìm thấy {action.ControlTypeName} '{action.NormalizedName}' trên cửa sổ Setting Tự Động đích.");
 
-        // 1. Nếu là SHIFT + CLICK -> bắt buộc dùng SendInput giữ VK_LSHIFT thật để WPF Keyboard.Modifiers nhận diện 100%
+        // 1. Nếu là SHIFT + CLICK -> chạy NGẦM 100% không chiếm chuột, không đổi foreground:
+        //    Gắn AttachThreadInput + SetKeyboardState(VK_SHIFT | VK_LSHIFT) để WPF Keyboard.Modifiers nhận Shift,
+        //    sau đó gửi PostMessage(WM_LBUTTONDOWN/UP với MK_SHIFT) vào tọa độ client (hoặc UIA Pattern dự phòng).
         if (action.IsShiftClick)
         {
-            try
-            {
-                if (targetEl.TryGetCurrentPattern(ScrollItemPattern.Pattern, out object? scObj) && scObj is ScrollItemPattern scrollPattern)
-                    scrollPattern.ScrollIntoView();
-            }
-            catch { }
-
-            BringWindowForeground(targetSettingHwnd);
-            await Task.Delay(50, ct);
-
-            Rect rect = targetEl.Current.BoundingRectangle;
-            if (rect.IsEmpty || rect.Width <= 0 || rect.Height <= 0)
-                return (false, "Shift+Click", $"Không lấy được tọa độ hiển thị của '{action.NormalizedName}' để Shift+Click.");
-
-            // Với CheckBox: bấm vào ô vuông tick bên trái (tránh đè trúng nút phụ kế bên như 'Tiến độ...', 'Tua vận tiêu')
-            int clickX = string.Equals(action.ControlTypeName, "CheckBox", StringComparison.OrdinalIgnoreCase)
-                ? (int)(rect.Left + Math.Min(12.0, rect.Width / 2.0))
-                : (int)(rect.Left + rect.Width / 2.0);
-            int clickY = (int)(rect.Top + rect.Height / 2.0);
-
-            await User32.SendHardwareClickAsync(clickX, clickY, holdShift: true, ct);
-            return (true, $"Shift+Click @ ({clickX},{clickY})", null);
+            return await Task.Run(() => ExecuteBackgroundShiftClick(targetSettingHwnd, targetEl, action), ct);
         }
 
         // 2. Click thường (chạy ngầm qua UI Automation, không chiếm chuột/focus)
@@ -1040,6 +1021,122 @@ public static class UiAutomationHelper
         }
 
         return (false, "UIA", $"Không thể kích hoạt {action.ControlTypeName} '{action.NormalizedName}'.");
+    }
+
+    /// <summary>
+    /// Thực thi Shift+Click hoàn toàn chạy ngầm (KHÔNG di chuyển chuột thật, KHÔNG chiếm chuột, KHÔNG giật cửa sổ foreground).
+    /// Chạy trọn vẹn trên 1 worker thread để giữ nguyên ThreadId cho AttachThreadInput + SetKeyboardState.
+    /// </summary>
+    private static (bool Ok, string MethodUsed, string? Error) ExecuteBackgroundShiftClick(
+        IntPtr targetSettingHwnd,
+        AutomationElement targetEl,
+        SettingMirrorAction action)
+    {
+        if (!User32.IsWindow(targetSettingHwnd))
+            return (false, "Background Shift+Click", "Cửa sổ Setting Tự Động đích đã đóng.");
+
+        try
+        {
+            if (targetEl.TryGetCurrentPattern(ScrollItemPattern.Pattern, out object? scObj) && scObj is ScrollItemPattern scrollPattern)
+            {
+                scrollPattern.ScrollIntoView();
+                Thread.Sleep(30);
+            }
+        }
+        catch { }
+
+        // Bảo đảm worker thread hiện tại đã có Win32 message queue để AttachThreadInput hoạt động
+        User32.PeekMessage(out _, IntPtr.Zero, 0, 0, 0);
+
+        uint curTid = User32.GetCurrentThreadId();
+        uint targetTid = User32.GetWindowThreadProcessId(targetSettingHwnd, out _);
+        bool attached = targetTid != 0 && curTid != targetTid && User32.AttachThreadInput(curTid, targetTid, true);
+
+        byte[] origKeys = new byte[256];
+        bool savedKeys = User32.GetKeyboardState(origKeys);
+        IntPtr shiftDownLParam = User32.MakeKeyLParam(Keys.ShiftKey, isKeyUp: false);
+        IntPtr shiftUpLParam = User32.MakeKeyLParam(Keys.ShiftKey, isKeyUp: true);
+
+        try
+        {
+            byte[] modKeys = new byte[256];
+            if (savedKeys)
+                Array.Copy(origKeys, modKeys, 256);
+
+            // Bật bit 0x80 (Key Down) cho cả VK_SHIFT và VK_LSHIFT trong keyboard state của thread đích
+            modKeys[User32.VK_SHIFT] |= 0x80;
+            modKeys[User32.VK_LSHIFT] |= 0x80;
+            User32.SetKeyboardState(modKeys);
+
+            User32.PostMessage(targetSettingHwnd, User32.WM_KEYDOWN, (IntPtr)User32.VK_SHIFT, shiftDownLParam);
+            Thread.Sleep(20);
+
+            // Ưu tiên 1: Gửi PostMessage chuột trái kèm cờ MK_SHIFT vào đúng tọa độ client (kích hoạt cả PreviewMouseLeftButtonDown lẫn Click)
+            Rect rect = targetEl.Current.BoundingRectangle;
+            if (!rect.IsEmpty && rect.Width > 0 && rect.Height > 0)
+            {
+                int sx = string.Equals(action.ControlTypeName, "CheckBox", StringComparison.OrdinalIgnoreCase)
+                    ? (int)(rect.Left + Math.Min(12.0, rect.Width / 2.0))
+                    : (int)(rect.Left + rect.Width / 2.0);
+                int sy = (int)(rect.Top + rect.Height / 2.0);
+                var pt = new User32.POINT { X = sx, Y = sy };
+
+                if (User32.ScreenToClient(targetSettingHwnd, ref pt))
+                {
+                    IntPtr lParam = User32.MakeLParam(pt.X, pt.Y);
+                    User32.PostMessage(targetSettingHwnd, User32.WM_MOUSEMOVE, (IntPtr)User32.MK_SHIFT, lParam);
+                    bool down = User32.PostMessage(targetSettingHwnd, User32.WM_LBUTTONDOWN, (IntPtr)(User32.MK_LBUTTON | User32.MK_SHIFT), lParam);
+                    Thread.Sleep(35);
+                    bool up = User32.PostMessage(targetSettingHwnd, User32.WM_LBUTTONUP, (IntPtr)User32.MK_SHIFT, lParam);
+                    // Giữ trạng thái Shift thêm một nhịp ngắn để UI thread đích xử lý xong handler Click/Checked
+                    Thread.Sleep(55);
+
+                    if (down && up)
+                        return (true, $"Background Shift+Click @ Client({pt.X},{pt.Y}) [Attach={attached}]", null);
+                }
+            }
+
+            // Ưu tiên 2 (dự phòng khi không lấy được tọa độ client): gọi trực tiếp UIA Pattern trong lúc thread đích đang giữ Shift
+            if (string.Equals(action.ControlTypeName, "CheckBox", StringComparison.OrdinalIgnoreCase)
+                && targetEl.TryGetCurrentPattern(TogglePattern.Pattern, out object? togObj)
+                && togObj is TogglePattern tp)
+            {
+                tp.Toggle();
+                Thread.Sleep(40);
+                return (true, $"Background UIA Shift+Toggle [Attach={attached}]", null);
+            }
+
+            if (targetEl.TryGetCurrentPattern(InvokePattern.Pattern, out object? invObj)
+                && invObj is InvokePattern ip)
+            {
+                ip.Invoke();
+                Thread.Sleep(40);
+                return (true, $"Background UIA Shift+Invoke [Attach={attached}]", null);
+            }
+
+            return (false, "Background Shift+Click", $"Không thể gửi Shift+Click ngầm tới '{action.NormalizedName}'.");
+        }
+        catch (Exception ex)
+        {
+            return (false, "Background Shift+Click", ex.Message);
+        }
+        finally
+        {
+            User32.PostMessage(targetSettingHwnd, User32.WM_KEYUP, (IntPtr)User32.VK_SHIFT, shiftUpLParam);
+            if (savedKeys)
+            {
+                // Bảo đảm không để dính bit Shift ảo nếu trước đó Shift không được nhấn
+                if (!User32.IsShiftKeyDown())
+                {
+                    origKeys[User32.VK_SHIFT] &= 0x7F;
+                    origKeys[User32.VK_LSHIFT] &= 0x7F;
+                }
+                User32.SetKeyboardState(origKeys);
+            }
+
+            if (attached)
+                User32.AttachThreadInput(curTid, targetTid, false);
+        }
     }
 
     private static AutomationElement? FindMatchingSettingControl(IntPtr settingHwnd, SettingMirrorAction action)

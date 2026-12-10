@@ -23,7 +23,8 @@ public sealed class MirrorControlService : IDisposable
 
     private readonly Control _syncHost;
     private readonly GlobalMouseHook _mouseHook = new();
-    private readonly System.Windows.Forms.Timer _watchTimer = new() { Interval = 500 };
+    private readonly System.Windows.Forms.Timer _watchTimer = new() { Interval = 1200 };
+    private int _isWatchChecking;
 
     private CancellationTokenSource? _sessionCts;
     private Func<int> _getDelayMs = () => 700;
@@ -226,7 +227,7 @@ public sealed class MirrorControlService : IDisposable
                 var (items, openErr) = await UiAutomationHelper.OpenAllMenuAndScanItemsAsync(
                     slave.Hwnd,
                     slave.ProcessId,
-                    bringToFrontFirst: true,
+                    bringToFrontFirst: false,
                     ct);
 
                 if (items.Count == 0)
@@ -319,9 +320,9 @@ public sealed class MirrorControlService : IDisposable
 
         try
         {
-            int delayMs = Math.Min(Math.Max(150, _getDelayMs()), 500);
+            int delayMs = Math.Min(Math.Max(80, _getDelayMs()), 180);
 
-            // 1. Mở sẵn cửa sổ "[ Setting Tự Động ]" trên tất cả các tiến trình slave trước
+            // 1. Mở sẵn cửa sổ "[ Setting Tự Động ]" trên tất cả các tiến trình slave trước (ngầm, không nhảy cửa sổ)
             for (int i = 0; i < slaves.Count; i++)
             {
                 ct.ThrowIfCancellationRequested();
@@ -510,58 +511,42 @@ public sealed class MirrorControlService : IDisposable
                     continue;
                 }
 
-                string opLabel = action.IsShiftClick ? "Shift+Click" : "Click";
-                User32.GetCursorPos(out var origCursor);
-                int delayMs = Math.Min(Math.Max(80, _getDelayMs()), 350);
+                string opLabel = action.IsShiftClick ? "Shift+Click (ngầm)" : "Click (ngầm)";
+                int delayMs = Math.Min(Math.Max(60, _getDelayMs()), 250);
 
                 int okCount = 0;
                 int failCount = 0;
 
-                _mouseHook.SuppressCapture = true;
-                try
+                for (int i = 0; i < _settingSlaves.Count; i++)
                 {
-                    for (int i = 0; i < _settingSlaves.Count; i++)
+                    ct.ThrowIfCancellationRequested();
+                    var slave = _settingSlaves[i];
+
+                    // Nếu cửa sổ Setting Tự Động trên slave chưa mở (và không phải lệnh Đóng) -> tự động mở lại ngầm
+                    if (!isCloseBtn && !UiAutomationHelper.IsSettingUiStillOpen(slave.Target.ProcessId, slave.SettingHwnd, slave.Target.Hwnd, slave.IsSeparateWindow))
                     {
-                        ct.ThrowIfCancellationRequested();
-                        var slave = _settingSlaves[i];
-
-                        // Nếu cửa sổ Setting Tự Động trên slave chưa mở (và không phải lệnh Đóng) -> tự động mở lại
-                        if (!isCloseBtn && !UiAutomationHelper.IsSettingUiStillOpen(slave.Target.ProcessId, slave.SettingHwnd, slave.Target.Hwnd, slave.IsSeparateWindow))
+                        var (reHwnd, reSep, _) = await UiAutomationHelper.OpenSettingAutoWindowAsync(slave.Target.Hwnd, slave.Target.ProcessId, ct);
+                        if (reHwnd != IntPtr.Zero)
                         {
-                            var (reHwnd, reSep, _) = await UiAutomationHelper.OpenSettingAutoWindowAsync(slave.Target.Hwnd, slave.Target.ProcessId, ct);
-                            if (reHwnd != IntPtr.Zero)
-                            {
-                                slave = new SlaveSettingState(slave.Target, reHwnd, reSep);
-                                _settingSlaves[i] = slave;
-                            }
+                            slave = new SlaveSettingState(slave.Target, reHwnd, reSep);
+                            _settingSlaves[i] = slave;
                         }
-
-                        var (ok, method, err) = await UiAutomationHelper.ApplySettingActionAsync(slave.SettingHwnd, action, ct);
-                        if (ok)
-                        {
-                            okCount++;
-                            DebugLogger.Debug($"[Setting Tự Động] {opLabel} '{action.NormalizedName}' -> PID={slave.Target.ProcessId}: OK ({method}).");
-                        }
-                        else
-                        {
-                            failCount++;
-                            DebugLogger.Warn($"[Setting Tự Động] {opLabel} '{action.NormalizedName}' -> PID={slave.Target.ProcessId}: LỖI ({err}).");
-                        }
-
-                        if (i < _settingSlaves.Count - 1 && delayMs > 0)
-                            await Task.Delay(delayMs, ct);
                     }
 
-                    // Nếu dùng Shift+Click (SendInput chiếm chuột + foreground) -> trả chuột và đưa Master về lại ngay trước mắt người dùng!
-                    if (action.IsShiftClick && !isCloseBtn && User32.IsWindow(_settingMasterHwnd))
+                    var (ok, method, err) = await UiAutomationHelper.ApplySettingActionAsync(slave.SettingHwnd, action, ct);
+                    if (ok)
                     {
-                        UiAutomationHelper.BringWindowForeground(_settingMasterHwnd);
-                        User32.SetCursorPos(origCursor.X, origCursor.Y);
+                        okCount++;
+                        DebugLogger.Debug($"[Setting Tự Động] {opLabel} '{action.NormalizedName}' -> PID={slave.Target.ProcessId}: OK ({method}).");
                     }
-                }
-                finally
-                {
-                    _mouseHook.SuppressCapture = false;
+                    else
+                    {
+                        failCount++;
+                        DebugLogger.Warn($"[Setting Tự Động] {opLabel} '{action.NormalizedName}' -> PID={slave.Target.ProcessId}: LỖI ({err}).");
+                    }
+
+                    if (i < _settingSlaves.Count - 1 && delayMs > 0)
+                        await Task.Delay(delayMs, ct);
                 }
 
                 EmitStatus(
@@ -604,19 +589,29 @@ public sealed class MirrorControlService : IDisposable
 
     private void OnWatchTimerTick(object? sender, EventArgs e)
     {
+        if (Interlocked.CompareExchange(ref _isWatchChecking, 1, 0) != 0)
+            return;
+
         if (CurrentMode == ActiveMirrorMode.AllMenu && !_allMenuSelectionTriggered && _allMaster is not null)
         {
             var master = _allMaster;
             _ = Task.Run(() =>
             {
-                if (CurrentMode != ActiveMirrorMode.AllMenu || _allMenuSelectionTriggered)
-                    return;
-
-                var items = UiAutomationHelper.ScanProcessMenuItems(master.ProcessId, master.Hwnd);
-                if (items.Count == 0)
+                try
                 {
-                    DebugLogger.Info("[Tất cả] Hộp thoại menu 'Tất cả' trên tiến trình gốc đã đóng -> kết thúc chờ.");
-                    StopActiveSession(silent: false, customMessage: "Hộp thoại 'Tất cả' đã đóng.");
+                    if (CurrentMode != ActiveMirrorMode.AllMenu || _allMenuSelectionTriggered)
+                        return;
+
+                    var items = UiAutomationHelper.ScanProcessMenuItems(master.ProcessId, master.Hwnd);
+                    if (items.Count == 0)
+                    {
+                        DebugLogger.Info("[Tất cả] Hộp thoại menu 'Tất cả' trên tiến trình gốc đã đóng -> kết thúc chờ.");
+                        StopActiveSession(silent: false, customMessage: "Hộp thoại 'Tất cả' đã đóng.");
+                    }
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _isWatchChecking, 0);
                 }
             });
         }
@@ -629,27 +624,38 @@ public sealed class MirrorControlService : IDisposable
 
             _ = Task.Run(async () =>
             {
-                if (CurrentMode != ActiveMirrorMode.SettingAuto || _isClosingSlavesOnExit)
-                    return;
-
-                bool stillOpen = UiAutomationHelper.IsSettingUiStillOpen(master.ProcessId, masterHwnd, master.Hwnd, isSep);
-                if (!stillOpen)
+                try
                 {
-                    _isClosingSlavesOnExit = true;
-                    DebugLogger.Info("[Setting Tự Động] Cửa sổ Setting Tự Động trên Master đã đóng -> tự động đóng trên các tiến trình còn lại.");
+                    if (CurrentMode != ActiveMirrorMode.SettingAuto || _isClosingSlavesOnExit)
+                        return;
 
-                    foreach (var s in slavesCopy)
+                    bool stillOpen = UiAutomationHelper.IsSettingUiStillOpen(master.ProcessId, masterHwnd, master.Hwnd, isSep);
+                    if (!stillOpen)
                     {
-                        try
-                        {
-                            await UiAutomationHelper.CloseSettingWindowAsync(s.SettingHwnd, s.IsSeparateWindow, CancellationToken.None);
-                        }
-                        catch { }
-                    }
+                        _isClosingSlavesOnExit = true;
+                        DebugLogger.Info("[Setting Tự Động] Cửa sổ Setting Tự Động trên Master đã đóng -> tự động đóng trên các tiến trình còn lại.");
 
-                    StopActiveSession(silent: false, customMessage: "Đã đóng 'Setting Tự Động' và dừng chế độ đồng bộ.");
+                        foreach (var s in slavesCopy)
+                        {
+                            try
+                            {
+                                await UiAutomationHelper.CloseSettingWindowAsync(s.SettingHwnd, s.IsSeparateWindow, CancellationToken.None);
+                            }
+                            catch { }
+                        }
+
+                        StopActiveSession(silent: false, customMessage: "Đã đóng 'Setting Tự Động' và dừng chế độ đồng bộ.");
+                    }
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _isWatchChecking, 0);
                 }
             });
+        }
+        else
+        {
+            Interlocked.Exchange(ref _isWatchChecking, 0);
         }
     }
 

@@ -90,6 +90,7 @@ public sealed class MainForm : Form
     private Button _btnAllaSpecial = null!;
     private Button _btnAllaAllMenu = null!;
     private Button _btnAllaSettingAuto = null!;
+    private Button _btnAllaQuickSaveF2 = null!;
     private Label _lblAllaHint = null!;
 
     // Khu vực 4: Tự động Thay Team theo lịch trình (Chế độ Luân phiên / Chế độ Thủ công)
@@ -1203,31 +1204,36 @@ public sealed class MainForm : Form
         secondRowGrid.Controls.Add(_btnAllaSpecial, 1, 0);
         panel.Controls.Add(secondRowGrid, 0, 1);
 
-        // Hàng 3: Nút Tất cả (Menu đồng bộ) | Nút Setting Tự Động (Đồng bộ Click & Shift+Click)
+        // Hàng 3: Nút Tất cả | Nút Setting Tự Động | Nút Lưu Nhanh (F2)
         var thirdRowGrid = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             Height = 32,
-            ColumnCount = 2,
+            ColumnCount = 3,
             Margin = new Padding(0, 0, 0, 6)
         };
-        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 30));
+        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 38));
+        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32));
 
         _btnAllaAllMenu = MakeCoreAllaButton("📋 Tất cả", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
         _btnAllaAllMenu.Margin = new Padding(0, 0, 4, 0);
 
         _btnAllaSettingAuto = MakeCoreAllaButton("⚙ Setting Tự Động", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
-        _btnAllaSettingAuto.Margin = new Padding(2, 0, 0, 0);
+        _btnAllaSettingAuto.Margin = new Padding(2, 0, 4, 0);
+
+        _btnAllaQuickSaveF2 = MakeCoreAllaButton("💾 Lưu Nhanh (F2)", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
+        _btnAllaQuickSaveF2.Margin = new Padding(2, 0, 0, 0);
 
         thirdRowGrid.Controls.Add(_btnAllaAllMenu, 0, 0);
         thirdRowGrid.Controls.Add(_btnAllaSettingAuto, 1, 0);
+        thirdRowGrid.Controls.Add(_btnAllaQuickSaveF2, 2, 0);
         panel.Controls.Add(thirdRowGrid, 0, 2);
 
         // Ghi chú ngắn gọn
         _lblAllaHint = new Label
         {
-            Text = $"• 'Log All' {DefaultLogAllDelaySec}s/app | 'Đặc biệt': 5s → 5s → 60s | 'Tất cả' & 'Setting Tự Động': thao tác (Click / Shift+Click) ở tiến trình gốc sẽ tự đồng bộ sang toàn bộ tiến trình đang điều khiển.",
+            Text = $"• 'Log All' {DefaultLogAllDelaySec}s/app | 'Đặc biệt': 5s → 5s → 60s | 'Setting Tự Động': đồng bộ ngầm Click & Shift+Click không chiếm chuột | 'Lưu Nhanh (F2)': bấm nút hoặc gửi phím F2.",
             AutoSize = true,
             MaximumSize = new Size(560, 0),
             ForeColor = ThemeColors.TextSecondary,
@@ -1421,6 +1427,7 @@ public sealed class MainForm : Form
         _btnAllaSpecial.Click += async (_, _) => await ExecuteSpecialSequenceAsync();
         _btnAllaAllMenu.Click += async (_, _) => await ToggleAllMenuMirrorAsync();
         _btnAllaSettingAuto.Click += async (_, _) => await ToggleSettingAutoMirrorAsync();
+        _btnAllaQuickSaveF2.Click += async (_, _) => await ExecuteQuickSaveF2Async();
 
         _btnBrowseConfigBank.Click += (_, _) => BrowseConfigBankFolder();
         _btnScanConfigBank.Click += (_, _) => RefreshConfigBankFiles(logDetails: true);
@@ -1570,7 +1577,7 @@ public sealed class MainForm : Form
     {
         int sec = CurrentLogAllDelaySec;
         _btnAllaLogAll.Text = $"Log All ({sec}s)";
-        _lblAllaHint.Text = $"• 'Log All' {sec}s/app | 'Đặc biệt': 5s → 5s → 60s | 'Tất cả' & 'Setting Tự Động': thao tác (Click / Shift+Click) ở tiến trình gốc sẽ tự đồng bộ sang toàn bộ tiến trình đang điều khiển.";
+        _lblAllaHint.Text = $"• 'Log All' {sec}s/app | 'Đặc biệt': 5s → 5s → 60s | 'Setting Tự Động': đồng bộ ngầm Click & Shift+Click không chiếm chuột | 'Lưu Nhanh (F2)': bấm nút hoặc gửi phím F2.";
         _lblScheduleFlowSummary.Text = $"Quy trình: 1. Dừng Train → Chờ 1p → 2. Dis All → 3. Tải Config Bank → 4. Log All ({sec}s/app) [+ 5. Đặc biệt nếu mốc có chọn]";
     }
 
@@ -3532,6 +3539,117 @@ public sealed class MainForm : Form
         }
     }
 
+    private async Task ExecuteQuickSaveF2Async()
+    {
+        if (!EnsureControllingActive())
+            return;
+
+        var targets = GetControlledWindows();
+        if (targets.Count == 0)
+        {
+            SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để Lưu Nhanh (F2).", ThemeColors.Warning);
+            return;
+        }
+
+        _inputCts?.Cancel();
+        _inputCts = new CancellationTokenSource();
+        CancellationToken ct = _inputCts.Token;
+
+        ToggleAllaButtons(false);
+        int delayMs = (int)_numWindowDelayMs.Value;
+        int byButton = 0;
+        int byKeyF2 = 0;
+        int failed = 0;
+        string? lastErr = null;
+
+        DebugLogger.Info($"=== Bắt đầu 'Lưu Nhanh (F2)' trên {targets.Count} tiến trình (Delay={delayMs}ms) ===");
+
+        try
+        {
+            for (int i = 0; i < targets.Count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var target = targets[i];
+                SetStatus($"Đang Lưu Nhanh (F2) [{i + 1}/{targets.Count}] → PID {target.ProcessId} ({target.Title})...", ThemeColors.Primary);
+
+                // Ưu tiên 1: Tìm & bấm nút "Lưu Nhanh (F2)" (hoặc "Lưu Nhanh") bằng UI Automation chạy ngầm
+                var btn = await Task.Run(() =>
+                    UiAutomationHelper.FindBestButton(target.Hwnd, "Lưu Nhanh (F2)", out _)
+                    ?? UiAutomationHelper.FindBestButton(target.Hwnd, "Lưu Nhanh", out _), ct);
+
+                bool done = false;
+                if (btn is not null && btn.IsEnabled)
+                {
+                    var (ok, method, err) = await UiAutomationHelper.ActivateButtonAsync(
+                        target.Hwnd,
+                        btn,
+                        ControlClickMethod.UiAutomationInvoke,
+                        fireAndForgetForModalDialog: true,
+                        ct);
+
+                    if (ok)
+                    {
+                        byButton++;
+                        done = true;
+                        DebugLogger.Info($"[Lưu Nhanh F2] [{i + 1}/{targets.Count}] PID={target.ProcessId}: THÀNH CÔNG bằng nút '{btn.DisplayName}' ({method}).");
+                    }
+                    else
+                    {
+                        DebugLogger.Warn($"[Lưu Nhanh F2] PID={target.ProcessId}: Bấm nút '{btn.DisplayName}' thất bại ({err}), chuyển sang gửi phím F2...");
+                    }
+                }
+
+                // Ưu tiên 2 (dự phòng giao diện thu gọn không có nút Lưu Nhanh): Gửi phím F2 chạy ngầm vào tiến trình
+                if (!done)
+                {
+                    var keyRes = await _windowController.SendBackgroundKeyAsync(
+                        [target],
+                        Keys.F2,
+                        useSendMessage: false,
+                        delayBetweenWindowsMs: 0,
+                        ct);
+
+                    if (keyRes.Succeeded > 0)
+                    {
+                        byKeyF2++;
+                        DebugLogger.Info($"[Lưu Nhanh F2] [{i + 1}/{targets.Count}] PID={target.ProcessId}: Không thấy nút (giao diện thu gọn) -> Đã gửi phím F2 ngầm thành công.");
+                    }
+                    else
+                    {
+                        failed++;
+                        lastErr = keyRes.LastError ?? "Không thể gửi phím F2.";
+                        DebugLogger.Error($"[Lưu Nhanh F2] [{i + 1}/{targets.Count}] PID={target.ProcessId}: THẤT BẠI gửi phím F2 -> {lastErr}");
+                    }
+                }
+
+                if (delayMs > 0 && i < targets.Count - 1)
+                    await Task.Delay(delayMs, ct);
+            }
+
+            int totalOk = byButton + byKeyF2;
+            DebugLogger.Info($"=== Kết thúc 'Lưu Nhanh (F2)': {totalOk}/{targets.Count} thành công (Nút={byButton}, Phím F2={byKeyF2}, Lỗi={failed}) ===");
+
+            if (failed == 0)
+                SetStatus($"Hoàn tất Lưu Nhanh (F2) trên {totalOk}/{targets.Count} tiến trình (Bấm nút: {byButton}, Phím F2: {byKeyF2}).", ThemeColors.Success);
+            else
+                SetStatus($"Lưu Nhanh (F2): {totalOk}/{targets.Count} thành công (Nút: {byButton}, F2: {byKeyF2}), {failed} lỗi ({lastErr}).", ThemeColors.Warning);
+        }
+        catch (OperationCanceledException)
+        {
+            DebugLogger.Warn("[Lưu Nhanh F2] Đã hủy giữa chừng.");
+            SetStatus("Đã dừng thao tác Lưu Nhanh (F2).", ThemeColors.Warning);
+        }
+        catch (Exception ex)
+        {
+            DebugLogger.Error($"[Lưu Nhanh F2] Lỗi ngoại lệ: {ex.Message}");
+            SetStatus($"Lỗi Lưu Nhanh (F2): {ex.Message}", ThemeColors.Danger);
+        }
+        finally
+        {
+            ToggleAllaButtons(true);
+        }
+    }
+
     private void ToggleAllaButtons(bool enabled)
     {
         _btnAllaLogAll.Enabled = enabled;
@@ -3542,6 +3660,7 @@ public sealed class MainForm : Form
         _btnAllaSpecial.Enabled = enabled;
         _btnAllaAllMenu.Enabled = enabled;
         _btnAllaSettingAuto.Enabled = enabled;
+        _btnAllaQuickSaveF2.Enabled = enabled;
     }
 
     private async Task CheckUpdateSilentlyOnStartupAsync()
