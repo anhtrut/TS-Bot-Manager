@@ -41,10 +41,7 @@ public sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer _overlayTimer = new() { Interval = 150 };
     private readonly System.Windows.Forms.Timer _scheduleTimer = new() { Interval = 1000 };
 
-    // Header badges
-    private Label _lblTotalBadge = null!;
-    private Label _lblSelectedBadge = null!;
-    private Label _lblAdminBadge = null!;
+    // Header update controls
     private Button _btnCheckUpdate = null!;
     private Label _lblUpdateNotice = null!;
 
@@ -207,7 +204,7 @@ public sealed class MainForm : Form
         var leftLayout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            MinimumSize = new Size(430, 520),
+            MinimumSize = new Size(430, 560),
             ColumnCount = 1,
             RowCount = 2
         };
@@ -215,8 +212,12 @@ public sealed class MainForm : Form
         leftLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         leftLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        leftLayout.Controls.Add(BuildLaunchSection(), 0, 0);
-        leftLayout.Controls.Add(BuildProcessScannerSection(), 0, 1);
+        var launchCard = BuildLaunchSection();
+        var processCard = BuildProcessScannerSection();
+        processCard.MinimumSize = new Size(430, 265);
+
+        leftLayout.Controls.Add(launchCard, 0, 0);
+        leftLayout.Controls.Add(processCard, 0, 1);
         leftScrollPanel.Controls.Add(leftLayout);
 
         // CỘT PHẢI (có cuộn lăn khi thu nhỏ): Điều khiển cửa sổ
@@ -251,23 +252,13 @@ public sealed class MainForm : Form
             Padding = new Padding(16, 8, 16, 8)
         };
 
-        var titleFlow = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Left,
-            AutoSize = true,
-            WrapContents = false,
-            BackColor = Color.Transparent,
-            Padding = new Padding(0, 2, 0, 0)
-        };
-
         var lblTitle = new Label
         {
             Text = "Bot Manager",
             Font = new Font("Segoe UI", 13f, FontStyle.Bold),
             ForeColor = Color.White,
             BackColor = Color.Transparent,
-            AutoSize = true,
-            Margin = new Padding(0, 1, 8, 0)
+            AutoSize = true
         };
 
         var lblVersion = new Label
@@ -277,83 +268,56 @@ public sealed class MainForm : Form
             BackColor = Color.FromArgb(30, 58, 138),
             ForeColor = Color.FromArgb(219, 234, 254),
             Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-            Padding = new Padding(7, 3, 7, 3),
-            Margin = new Padding(0, 3, 0, 0)
+            Padding = new Padding(7, 3, 7, 3)
         };
-
-        titleFlow.Controls.Add(lblTitle);
-        titleFlow.Controls.Add(lblVersion);
 
         _btnCheckUpdate = new Button
         {
             Text = "⬆ Cập nhật",
             AutoSize = true,
-            Height = 24,
-            BackColor = Color.FromArgb(29, 78, 216),
+            Height = 25,
+            BackColor = ThemeColors.PrimaryDark,
             ForeColor = Color.White,
             FlatStyle = FlatStyle.Flat,
             Cursor = Cursors.Hand,
-            Font = new Font("Segoe UI", 8f, FontStyle.Bold),
-            Padding = new Padding(8, 2, 8, 2),
-            Margin = new Padding(8, 2, 0, 0),
+            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
+            Padding = new Padding(9, 2, 9, 2),
             UseVisualStyleBackColor = false
         };
-        _btnCheckUpdate.FlatAppearance.BorderSize = 1;
-        _btnCheckUpdate.FlatAppearance.BorderColor = Color.FromArgb(147, 197, 253);
-        _btnCheckUpdate.FlatAppearance.MouseOverBackColor = Color.FromArgb(30, 64, 175);
-        titleFlow.Controls.Add(_btnCheckUpdate);
+        _btnCheckUpdate.FlatAppearance.BorderSize = 0;
+        _btnCheckUpdate.FlatAppearance.MouseOverBackColor = ThemeColors.Primary;
 
         _lblUpdateNotice = new Label
         {
             Text = string.Empty,
             Visible = false,
             AutoSize = true,
-            BackColor = Color.Transparent,
-            ForeColor = Color.FromArgb(254, 240, 138),
+            BackColor = ThemeColors.PrimaryDark,
+            ForeColor = Color.FromArgb(219, 234, 254),
             Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
-            Margin = new Padding(8, 6, 0, 0)
+            Padding = new Padding(8, 3, 8, 3)
         };
-        titleFlow.Controls.Add(_lblUpdateNotice);
 
-        var badgeFlow = new FlowLayoutPanel
+        header.Controls.Add(lblTitle);
+        header.Controls.Add(lblVersion);
+        header.Controls.Add(_btnCheckUpdate);
+        header.Controls.Add(_lblUpdateNotice);
+
+        void LayoutHeaderItems()
         {
-            Dock = DockStyle.Right,
-            AutoSize = true,
-            FlowDirection = FlowDirection.RightToLeft,
-            WrapContents = false,
-            BackColor = Color.Transparent,
-            Padding = new Padding(0, 3, 0, 0)
-        };
+            int x = 16;
+            lblTitle.Location = new Point(x, (header.Height - lblTitle.Height) / 2);
+            x += lblTitle.Width + 10;
+            lblVersion.Location = new Point(x, (header.Height - lblVersion.Height) / 2);
+            x += lblVersion.Width + 10;
+            _btnCheckUpdate.Location = new Point(x, (header.Height - _btnCheckUpdate.Height) / 2);
+            x += _btnCheckUpdate.Width + 8;
+            _lblUpdateNotice.Location = new Point(x, (header.Height - _lblUpdateNotice.Height) / 2);
+        }
 
-        bool isAdmin = IsRunningAsAdministrator();
-        _lblAdminBadge = CreateHeaderBadge(
-            isAdmin ? "Quyền: Admin" : "Quyền: Thường",
-            isAdmin ? Color.FromArgb(22, 163, 74) : Color.FromArgb(71, 85, 105));
-
-        _lblSelectedBadge = CreateHeaderBadge("Đã tick: 0", ThemeColors.Primary);
-        _lblTotalBadge = CreateHeaderBadge("Hiển thị: 0", Color.FromArgb(51, 65, 85));
-
-        badgeFlow.Controls.Add(_lblAdminBadge);
-        badgeFlow.Controls.Add(_lblSelectedBadge);
-        badgeFlow.Controls.Add(_lblTotalBadge);
-
-        header.Controls.Add(badgeFlow);
-        header.Controls.Add(titleFlow);
+        header.Layout += (_, _) => LayoutHeaderItems();
+        _lblUpdateNotice.TextChanged += (_, _) => LayoutHeaderItems();
         return header;
-    }
-
-    private static Label CreateHeaderBadge(string text, Color bg)
-    {
-        return new Label
-        {
-            Text = text,
-            AutoSize = true,
-            BackColor = bg,
-            ForeColor = Color.White,
-            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-            Padding = new Padding(10, 4, 10, 4),
-            Margin = new Padding(6, 0, 0, 0)
-        };
     }
 
     private Panel BuildStatusBar()
@@ -927,7 +891,7 @@ public sealed class MainForm : Form
 
     private SectionCard BuildProcessScannerSection()
     {
-        var card = new SectionCard("2. QUÉT TIẾN TRÌNH & DANH SÁCH CỬA SỔ", ThemeColors.Primary, fillBody: true)
+        var card = new SectionCard("2. CHỌN TIẾN TRÌNH ĐỂ ĐIỀU KHIỂN", ThemeColors.Primary, fillBody: true)
         {
             Dock = DockStyle.Fill,
             Margin = new Padding(0)
@@ -2157,12 +2121,7 @@ public sealed class MainForm : Form
 
     private void UpdateBadges()
     {
-        int totalVisible = _filteredWindows.Count;
-        int totalSelected = _allWindows.Count(w => w.IsSelected);
-
-        _lblTotalBadge.Text = $"Hiển thị: {totalVisible}/{_allWindows.Count}";
-        _lblSelectedBadge.Text = $"Đã tick: {totalSelected}";
-        _lblSelectedBadge.BackColor = totalSelected > 0 ? ThemeColors.Success : ThemeColors.Primary;
+        // Đã lược bỏ các badge Hiển thị / Đã tick / Quyền trên thanh header theo yêu cầu UI tối giản.
     }
 
     private List<WindowInfo> GetControlledWindows()

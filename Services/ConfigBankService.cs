@@ -242,6 +242,45 @@ public sealed class ConfigBankService
             return (match, names);
         }, ct);
 
+        // Nếu không thấy nút "Tải" (do tiến trình gốc đang bật chế độ thu gọn), kiểm tra nút "Menu & Party"
+        if (uiaBtn is null)
+        {
+            var menuPartyBtn = await Task.Run(() =>
+                UiAutomationHelper.FindBestButton(target.Hwnd, "Menu & Party", out _), ct);
+
+            if (menuPartyBtn is not null)
+            {
+                DebugLogger.Info($"PID={target.ProcessId}: Không thấy nút 'Tải' (chế độ thu gọn) -> Thấy nút '{menuPartyBtn.DisplayName}', tiến hành bấm để mở rộng...");
+                var (menuOk, menuMethod, _) = await UiAutomationHelper.ActivateButtonAsync(
+                    target.Hwnd,
+                    menuPartyBtn,
+                    ControlClickMethod.UiAutomationInvoke,
+                    fireAndForgetForModalDialog: false,
+                    ct);
+
+                if (!menuOk)
+                {
+                    await UiAutomationHelper.ActivateButtonAsync(
+                        target.Hwnd,
+                        menuPartyBtn,
+                        ControlClickMethod.MouseMessages,
+                        fireAndForgetForModalDialog: false,
+                        ct);
+                }
+                else
+                {
+                    DebugLogger.Debug($"PID={target.ProcessId}: Đã bấm 'Menu & Party' ({menuMethod}), chờ hiện nút 'Tải'...");
+                }
+
+                await Task.Delay(380, ct);
+                (uiaBtn, discoveredUia) = await Task.Run(() =>
+                {
+                    var match = UiAutomationHelper.FindBestButton(target.Hwnd, "Tải", out var names);
+                    return (match, names);
+                }, ct);
+            }
+        }
+
         if (uiaBtn is not null)
         {
             DebugLogger.Debug($"PID={target.ProcessId}: Tìm thấy nút UIA '{uiaBtn.DisplayName}' (Enabled={uiaBtn.IsEnabled}, Invoke={uiaBtn.SupportsInvoke}, AutoId='{uiaBtn.AutomationId}').");
