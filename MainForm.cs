@@ -18,6 +18,7 @@ public sealed class MainForm : Form
     private readonly ProcessWindowScanner _windowScanner = new();
     private readonly WindowController _windowController = new();
     private readonly ConfigBankService _configBankService = new();
+    private MirrorControlService _mirrorService = null!;
 
     private CancellationTokenSource? _autoFindCts;
     private CancellationTokenSource? _launchCts;
@@ -87,6 +88,8 @@ public sealed class MainForm : Form
     private Button _btnAllaStopTrain = null!;
     private Button _btnAllaLoadConfig = null!;
     private Button _btnAllaSpecial = null!;
+    private Button _btnAllaAllMenu = null!;
+    private Button _btnAllaSettingAuto = null!;
     private Label _lblAllaHint = null!;
 
     // Khu vực 4: Tự động Thay Team theo lịch trình (Chế độ Luân phiên / Chế độ Thủ công)
@@ -132,6 +135,10 @@ public sealed class MainForm : Form
     {
         InitializeWindow();
         BuildLayout();
+        _mirrorService = new MirrorControlService(this);
+        _mirrorService.ConfigureDelayProvider(() => (int)_numWindowDelayMs.Value);
+        _mirrorService.StatusChanged += (msg, col) => SetStatus(msg, col);
+        _mirrorService.ModeChanged += OnMirrorModeChanged;
         WireEvents();
         DebugLogger.EntryLogged += OnDebugEntryLogged;
 
@@ -152,6 +159,7 @@ public sealed class MainForm : Form
         FormClosing += (_, _) =>
         {
             DebugLogger.EntryLogged -= OnDebugEntryLogged;
+            _mirrorService.Dispose();
             _overlayTimer.Stop();
             _scheduleTimer.Stop();
             ClearAllOverlays();
@@ -1075,7 +1083,7 @@ public sealed class MainForm : Form
         var tabs = new TabControl
         {
             Dock = DockStyle.Top,
-            Height = 165,
+            Height = 206,
             Font = new Font("Segoe UI", 8.75f)
         };
 
@@ -1139,7 +1147,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Top,
             AutoSize = true,
             ColumnCount = 1,
-            RowCount = 3
+            RowCount = 4
         };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
@@ -1195,17 +1203,38 @@ public sealed class MainForm : Form
         secondRowGrid.Controls.Add(_btnAllaSpecial, 1, 0);
         panel.Controls.Add(secondRowGrid, 0, 1);
 
+        // Hàng 3: Nút Tất cả (Menu đồng bộ) | Nút Setting Tự Động (Đồng bộ Click & Shift+Click)
+        var thirdRowGrid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 32,
+            ColumnCount = 2,
+            Margin = new Padding(0, 0, 0, 6)
+        };
+        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+
+        _btnAllaAllMenu = MakeCoreAllaButton("📋 Tất cả", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
+        _btnAllaAllMenu.Margin = new Padding(0, 0, 4, 0);
+
+        _btnAllaSettingAuto = MakeCoreAllaButton("⚙ Setting Tự Động", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
+        _btnAllaSettingAuto.Margin = new Padding(2, 0, 0, 0);
+
+        thirdRowGrid.Controls.Add(_btnAllaAllMenu, 0, 0);
+        thirdRowGrid.Controls.Add(_btnAllaSettingAuto, 1, 0);
+        panel.Controls.Add(thirdRowGrid, 0, 2);
+
         // Ghi chú ngắn gọn
         _lblAllaHint = new Label
         {
-            Text = $"• 'Log All' giãn cách {DefaultLogAllDelaySec}s/app. 'Đặc biệt': Mở tab Đặc biệt → (5s) Kết nối 15 Acc → (5s) Nhận quà & Vận tiêu → (60s) PBĐ Tất cả (2x).",
+            Text = $"• 'Log All' {DefaultLogAllDelaySec}s/app | 'Đặc biệt': 5s → 5s → 60s | 'Tất cả' & 'Setting Tự Động': thao tác (Click / Shift+Click) ở tiến trình gốc sẽ tự đồng bộ sang toàn bộ tiến trình đang điều khiển.",
             AutoSize = true,
             MaximumSize = new Size(560, 0),
             ForeColor = ThemeColors.TextSecondary,
             Font = new Font("Segoe UI", 8f, FontStyle.Italic),
             Margin = new Padding(0)
         };
-        panel.Controls.Add(_lblAllaHint, 0, 2);
+        panel.Controls.Add(_lblAllaHint, 0, 3);
 
         page.Controls.Add(panel);
         return page;
@@ -1390,6 +1419,8 @@ public sealed class MainForm : Form
         _btnAllaStopTrain.Click += async (_, _) => await ClickAllaButtonSequentiallyAsync("Dừng Train");
         _btnAllaLoadConfig.Click += async (_, _) => await ExecuteConfigBankLoadAsync();
         _btnAllaSpecial.Click += async (_, _) => await ExecuteSpecialSequenceAsync();
+        _btnAllaAllMenu.Click += async (_, _) => await ToggleAllMenuMirrorAsync();
+        _btnAllaSettingAuto.Click += async (_, _) => await ToggleSettingAutoMirrorAsync();
 
         _btnBrowseConfigBank.Click += (_, _) => BrowseConfigBankFolder();
         _btnScanConfigBank.Click += (_, _) => RefreshConfigBankFiles(logDetails: true);
@@ -1539,7 +1570,7 @@ public sealed class MainForm : Form
     {
         int sec = CurrentLogAllDelaySec;
         _btnAllaLogAll.Text = $"Log All ({sec}s)";
-        _lblAllaHint.Text = $"• 'Log All' giãn cách {sec}s/app. 'Đặc biệt': Mở tab Đặc biệt → (5s) Kết nối 15 Acc → (5s) Nhận quà & Vận tiêu → (60s) PBĐ Tất cả (2x).";
+        _lblAllaHint.Text = $"• 'Log All' {sec}s/app | 'Đặc biệt': 5s → 5s → 60s | 'Tất cả' & 'Setting Tự Động': thao tác (Click / Shift+Click) ở tiến trình gốc sẽ tự đồng bộ sang toàn bộ tiến trình đang điều khiển.";
         _lblScheduleFlowSummary.Text = $"Quy trình: 1. Dừng Train → Chờ 1p → 2. Dis All → 3. Tải Config Bank → 4. Log All ({sec}s/app) [+ 5. Đặc biệt nếu mốc có chọn]";
     }
 
@@ -2014,6 +2045,7 @@ public sealed class MainForm : Form
 
     private void StopControlling()
     {
+        _mirrorService.StopActiveSession(silent: true);
         _inputCts?.Cancel();
         if (_isSwapExecuting)
             CancelAllScheduleOrSwap(logReason: "Bị hủy do người dùng bấm Dừng điều khiển.");
@@ -3421,6 +3453,85 @@ public sealed class MainForm : Form
         }
     }
 
+    private async Task ToggleAllMenuMirrorAsync()
+    {
+        if (_mirrorService.CurrentMode == ActiveMirrorMode.AllMenu)
+        {
+            _mirrorService.StopActiveSession(silent: false, customMessage: "Đã hủy phiên đồng bộ 'Tất cả'.");
+            return;
+        }
+
+        if (!EnsureControllingActive())
+            return;
+
+        var targets = GetControlledWindows();
+        if (targets.Count == 0)
+        {
+            SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để mở 'Tất cả'.", ThemeColors.Warning);
+            return;
+        }
+
+        await _mirrorService.StartAllMenuSessionAsync(targets);
+    }
+
+    private async Task ToggleSettingAutoMirrorAsync()
+    {
+        if (_mirrorService.CurrentMode == ActiveMirrorMode.SettingAuto)
+        {
+            _mirrorService.StopActiveSession(silent: false, customMessage: "Đã dừng đồng bộ 'Setting Tự Động'.");
+            return;
+        }
+
+        if (!EnsureControllingActive())
+            return;
+
+        var targets = GetControlledWindows();
+        if (targets.Count == 0)
+        {
+            SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để mở 'Setting Tự Động'.", ThemeColors.Warning);
+            return;
+        }
+
+        await _mirrorService.StartSettingAutoSessionAsync(targets);
+    }
+
+    private void OnMirrorModeChanged(ActiveMirrorMode mode)
+    {
+        if (IsDisposed)
+            return;
+
+        switch (mode)
+        {
+            case ActiveMirrorMode.AllMenu:
+                ToggleAllaButtons(false);
+                _btnAllaAllMenu.Enabled = true;
+                _btnAllaAllMenu.Text = "⏹ Hủy chờ 'Tất cả'";
+                _btnAllaAllMenu.BackColor = Color.FromArgb(254, 242, 242);
+                _btnAllaAllMenu.ForeColor = ThemeColors.Danger;
+                break;
+
+            case ActiveMirrorMode.SettingAuto:
+                ToggleAllaButtons(false);
+                _btnAllaSettingAuto.Enabled = true;
+                _btnAllaSettingAuto.Text = "⏹ Dừng đồng bộ Setting";
+                _btnAllaSettingAuto.BackColor = Color.FromArgb(254, 242, 242);
+                _btnAllaSettingAuto.ForeColor = ThemeColors.Danger;
+                break;
+
+            default:
+                _btnAllaAllMenu.Text = "📋 Tất cả";
+                _btnAllaAllMenu.BackColor = ThemeColors.SecondaryBtnBg;
+                _btnAllaAllMenu.ForeColor = ThemeColors.TextPrimary;
+
+                _btnAllaSettingAuto.Text = "⚙ Setting Tự Động";
+                _btnAllaSettingAuto.BackColor = ThemeColors.SecondaryBtnBg;
+                _btnAllaSettingAuto.ForeColor = ThemeColors.TextPrimary;
+
+                ToggleAllaButtons(true);
+                break;
+        }
+    }
+
     private void ToggleAllaButtons(bool enabled)
     {
         _btnAllaLogAll.Enabled = enabled;
@@ -3429,6 +3540,8 @@ public sealed class MainForm : Form
         _btnAllaStopTrain.Enabled = enabled;
         _btnAllaLoadConfig.Enabled = enabled;
         _btnAllaSpecial.Enabled = enabled;
+        _btnAllaAllMenu.Enabled = enabled;
+        _btnAllaSettingAuto.Enabled = enabled;
     }
 
     private async Task CheckUpdateSilentlyOnStartupAsync()

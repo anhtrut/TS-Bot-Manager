@@ -15,6 +15,32 @@ public sealed record UiaButtonMatch(
     bool SupportsInvoke,
     bool SupportsToggle);
 
+public sealed record UiaMenuItemMatch(
+    AutomationElement Element,
+    IntPtr PopupHwnd,
+    string DisplayName,
+    string NormalizedName,
+    string AutomationId,
+    Rect BoundingRect,
+    int Index);
+
+public sealed record SettingMirrorAction(
+    string ControlTypeName,
+    string DisplayName,
+    string NormalizedName,
+    string AutomationId,
+    int OrdinalIndex,
+    bool IsShiftClick,
+    ToggleState? DesiredToggleState);
+
+public sealed record CapturedSettingControl(
+    AutomationElement Element,
+    string ControlTypeName,
+    string DisplayName,
+    string NormalizedName,
+    string AutomationId,
+    int OrdinalIndex);
+
 /// <summary>
 /// Hỗ trợ Windows UI Automation (UIA) để tìm và kích hoạt trực tiếp các nút trong ứng dụng WPF (như AllaBotCS.exe)
 /// mà Win32 EnumChildWindows không nhìn thấy do WPF chỉ dùng 1 HWND duy nhất.
@@ -387,4 +413,723 @@ public static class UiAutomationHelper
             return string.Empty;
         }
     }
+
+    #region Hỗ trợ Menu "Tất cả" & Cửa sổ "Setting Tự Động" (v1.0.4)
+
+    public static List<IntPtr> FindVisibleTopLevelWindowsByPid(uint pid)
+    {
+        var list = new List<IntPtr>();
+        User32.EnumWindows((hwnd, _) =>
+        {
+            if (!User32.IsWindowVisible(hwnd))
+                return true;
+
+            User32.GetWindowThreadProcessId(hwnd, out uint winPid);
+            if (winPid == pid)
+                list.Add(hwnd);
+
+            return true;
+        }, IntPtr.Zero);
+        return list;
+    }
+
+    /// <summary>
+    /// Quét toàn bộ MenuItem đang mở trên tất cả cửa sổ popup / ContextMenu thuộc cùng ProcessId.
+    /// </summary>
+    public static List<UiaMenuItemMatch> ScanProcessMenuItems(uint pid, IntPtr mainHwnd)
+    {
+        var results = new List<UiaMenuItemMatch>();
+        var hwnds = FindVisibleTopLevelWindowsByPid(pid);
+
+        // Ưu tiên các cửa sổ popup (PopupRoot ContextMenu của WPF) khác mainHwnd trước
+        var orderedHwnds = hwnds
+            .OrderBy(h => h == mainHwnd ? 1 : 0)
+            .ToList();
+
+        var menuItemCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem);
+
+        foreach (IntPtr hwnd in orderedHwnds)
+        {
+            try
+            {
+                AutomationElement? root = AutomationElement.FromHandle(hwnd);
+                if (root is null)
+                    continue;
+
+                AutomationElementCollection found = root.FindAll(TreeScope.Descendants, menuItemCond);
+                if (found.Count == 0)
+                    continue;
+
+                int idx = 0;
+                foreach (AutomationElement el in found)
+                {
+                    try
+                    {
+                        string display = ExtractDisplayName(el);
+                        string norm = ProcessWindowScanner.NormalizeControlText(display);
+                        if (string.IsNullOrWhiteSpace(norm))
+                            continue;
+
+                        Rect rect = el.Current.BoundingRectangle;
+                        if (rect.IsEmpty || rect.Width <= 0 || rect.Height <= 0)
+                            continue;
+
+                        string autoId = el.Current.AutomationId ?? string.Empty;
+                        results.Add(new UiaMenuItemMatch(el, hwnd, display, norm, autoId, rect, idx++));
+                    }
+                    catch
+                    {
+                        // Bỏ qua item vừa bị đóng
+                    }
+                }
+
+                // Nếu tìm thấy menu trong popup của PID thì dừng ngay (không trộn menu khác trên mainHwnd)
+                if (results.Count > 0 && hwnd != mainHwnd)
+                    break;
+            }
+            catch
+            {
+                // Bỏ qua cửa sổ không thể truy vấn UIA
+            }
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// Mở nút "Tất cả" trên một cửa sổ Alla AI và chờ danh sách MenuItem của ContextMenu hiện ra.
+    /// </summary>
+    public static async Task<(List<UiaMenuItemMatch> Items, string? Error)> OpenAllMenuAndScanItemsAsync(
+        IntPtr targetHwnd,
+        uint targetPid,
+        bool bringToFrontFirst,
+        CancellationToken ct)
+    {
+        if (!User32.IsWindow(targetHwnd))
+            return ([], "Cửa sổ tiến trình không còn tồn tại.");
+
+        if (User32.IsIconic(targetHwnd))
+        {
+            User32.ShowWindow(targetHwnd, User32.SW_RESTORE);
+            await Task.Delay(120, ct);
+        }
+
+        if (bringToFrontFirst)
+        {
+            BringWindowForeground(targetHwnd);
+            await Task.Delay(80, ct);
+        }
+
+        var btn = await Task.Run(() => FindBestButton(targetHwnd, "Tất cả", out _), ct);
+        if (btn is null)
+            return ([], "Không tìm thấy nút 'Tất cả' trên cửa sổ Alla AI.");
+
+        // Lần 1: Kích hoạt bằng UIA InvokePattern
+        await ActivateButtonAsync(targetHwnd, btn, ControlClickMethod.UiAutomationInvoke, fireAndForgetForModalDialog: true, ct);
+
+        var items = await WaitForMenuItemsAsync(targetPid, targetHwnd, timeoutMs: 700, ct);
+        if (items.Count > 0)
+            return (items, null);
+
+        // Lần 2: WPF ContextMenu đôi khi yêu cầu cửa sổ đang foreground + click chuột vào nút "Tất cả"
+        BringWindowForeground(targetHwnd);
+        await Task.Delay(100, ct);
+
+        btn = await Task.Run(() => FindBestButton(targetHwnd, "Tất cả", out _), ct);
+        if (btn is not null)
+        {
+            await ActivateButtonAsync(targetHwnd, btn, ControlClickMethod.UiAutomationInvoke, fireAndForgetForModalDialog: true, ct);
+            items = await WaitForMenuItemsAsync(targetPid, targetHwnd, timeoutMs: 800, ct);
+            if (items.Count > 0)
+                return (items, null);
+
+            await ActivateButtonAsync(targetHwnd, btn, ControlClickMethod.MouseMessages, fireAndForgetForModalDialog: true, ct);
+            items = await WaitForMenuItemsAsync(targetPid, targetHwnd, timeoutMs: 900, ct);
+            if (items.Count > 0)
+                return (items, null);
+        }
+
+        return ([], "Đã bấm nút 'Tất cả' nhưng không thấy hộp thoại menu xuất hiện.");
+    }
+
+    private static async Task<List<UiaMenuItemMatch>> WaitForMenuItemsAsync(uint pid, IntPtr mainHwnd, int timeoutMs, CancellationToken ct)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            ct.ThrowIfCancellationRequested();
+            var items = await Task.Run(() => ScanProcessMenuItems(pid, mainHwnd), ct);
+            if (items.Count > 0)
+                return items;
+
+            await Task.Delay(70, ct);
+        }
+
+        return [];
+    }
+
+    public static UiaMenuItemMatch? FindMatchingMenuItem(IReadOnlyList<UiaMenuItemMatch> items, UiaMenuItemMatch masterItem)
+    {
+        if (items.Count == 0)
+            return null;
+
+        if (!string.IsNullOrWhiteSpace(masterItem.AutomationId))
+        {
+            var byId = items.FirstOrDefault(x => string.Equals(x.AutomationId, masterItem.AutomationId, StringComparison.OrdinalIgnoreCase));
+            if (byId is not null)
+                return byId;
+        }
+
+        var exact = items.FirstOrDefault(x => string.Equals(x.NormalizedName, masterItem.NormalizedName, StringComparison.OrdinalIgnoreCase));
+        if (exact is not null)
+            return exact;
+
+        if (masterItem.NormalizedName.Length >= 5)
+        {
+            var contains = items.FirstOrDefault(x =>
+                x.NormalizedName.Contains(masterItem.NormalizedName, StringComparison.OrdinalIgnoreCase)
+                || masterItem.NormalizedName.Contains(x.NormalizedName, StringComparison.OrdinalIgnoreCase));
+            if (contains is not null)
+                return contains;
+        }
+
+        if (masterItem.Index >= 0 && masterItem.Index < items.Count)
+            return items[masterItem.Index];
+
+        return null;
+    }
+
+    public static async Task<(bool Ok, string MethodUsed, string? Error)> ActivateMenuItemAsync(UiaMenuItemMatch item, CancellationToken ct)
+    {
+        try
+        {
+            if (item.Element.TryGetCurrentPattern(InvokePattern.Pattern, out object? invObj)
+                && invObj is InvokePattern invokePattern)
+            {
+                // Chạy trên Task.Run riêng để không bị treo nếu dòng menu mở hộp thoại xác nhận modal
+                var task = Task.Run(() =>
+                {
+                    try { invokePattern.Invoke(); }
+                    catch (Exception ex) { DebugLogger.Debug($"UIA MenuItem Invoke kết thúc: {ex.Message}"); }
+                });
+                await Task.WhenAny(task, Task.Delay(900, ct));
+                return (true, $"UIA MenuItem Invoke ('{item.NormalizedName}')", null);
+            }
+        }
+        catch (Exception ex)
+        {
+            DebugLogger.Debug($"UIA MenuItem Invoke lỗi nhẹ, chuyển sang click tọa độ: {ex.Message}");
+        }
+
+        // Fallback click vào tọa độ BoundingRectangle của MenuItem
+        Rect rect = item.BoundingRect;
+        if (!rect.IsEmpty && rect.Width > 0 && rect.Height > 0)
+        {
+            int sx = (int)(rect.Left + rect.Width / 2.0);
+            int sy = (int)(rect.Top + rect.Height / 2.0);
+            var pt = new User32.POINT { X = sx, Y = sy };
+            if (User32.IsWindow(item.PopupHwnd) && User32.ScreenToClient(item.PopupHwnd, ref pt))
+            {
+                IntPtr lParam = User32.MakeLParam(pt.X, pt.Y);
+                User32.PostMessage(item.PopupHwnd, User32.WM_MOUSEMOVE, IntPtr.Zero, lParam);
+                bool down = User32.PostMessage(item.PopupHwnd, User32.WM_LBUTTONDOWN, (IntPtr)User32.MK_LBUTTON, lParam);
+                await Task.Delay(35, ct);
+                bool up = User32.PostMessage(item.PopupHwnd, User32.WM_LBUTTONUP, IntPtr.Zero, lParam);
+                if (down && up)
+                    return (true, $"PostMessage MenuItem @ ({pt.X},{pt.Y})", null);
+            }
+
+            await User32.SendHardwareClickAsync(sx, sy, holdShift: false, ct);
+            return (true, $"HardwareClick MenuItem @ ({sx},{sy})", null);
+        }
+
+        return (false, "UIA", $"Không thể kích hoạt dòng menu '{item.NormalizedName}'.");
+    }
+
+    /// <summary>
+    /// Mở cửa sổ/panel "[ Setting Tự Động ]" trên tiến trình Alla AI (tự mở "Menu & Party" nếu đang thu gọn).
+    /// Tự động nhận diện cả 2 trường hợp: Window riêng thuộc cùng PID hoặc overlay nằm bên trong MainWindow.
+    /// </summary>
+    public static async Task<(IntPtr SettingHwnd, bool IsSeparateWindow, string? Error)> OpenSettingAutoWindowAsync(
+        IntPtr mainHwnd,
+        uint pid,
+        CancellationToken ct)
+    {
+        if (!User32.IsWindow(mainHwnd))
+            return (IntPtr.Zero, false, "Cửa sổ tiến trình không còn tồn tại.");
+
+        if (User32.IsIconic(mainHwnd))
+        {
+            User32.ShowWindow(mainHwnd, User32.SW_RESTORE);
+            await Task.Delay(120, ct);
+        }
+
+        // 1. Kiểm tra xem cửa sổ Setting Tự Động đã mở sẵn chưa
+        var existing = await Task.Run(() => FindExistingSettingUi(pid, mainHwnd), ct);
+        if (existing.SettingHwnd != IntPtr.Zero)
+            return (existing.SettingHwnd, existing.IsSeparateWindow, null);
+
+        var beforeHwnds = FindVisibleTopLevelWindowsByPid(pid).ToHashSet();
+
+        // 2. Tìm nút "[ Setting Tự Động ]" (NormalizeControlText đã bỏ dấu [ ] -> "Setting Tự Động")
+        var btn = await Task.Run(() => FindBestButton(mainHwnd, "Setting Tự Động", out _), ct);
+
+        // Nếu đang thu gọn thanh bên trái -> tự bấm "Menu & Party" giống cơ chế nút Tải
+        if (btn is null)
+        {
+            var menuPartyBtn = await Task.Run(() => FindBestButton(mainHwnd, "Menu & Party", out _), ct);
+            if (menuPartyBtn is not null)
+            {
+                DebugLogger.Info($"PID={pid}: Không thấy nút 'Setting Tự Động' (chế độ thu gọn) -> tự bấm '{menuPartyBtn.DisplayName}'...");
+                var (mOk, _, _) = await ActivateButtonAsync(mainHwnd, menuPartyBtn, ControlClickMethod.UiAutomationInvoke, false, ct);
+                if (!mOk)
+                    await ActivateButtonAsync(mainHwnd, menuPartyBtn, ControlClickMethod.MouseMessages, false, ct);
+
+                await Task.Delay(380, ct);
+                btn = await Task.Run(() => FindBestButton(mainHwnd, "Setting Tự Động", out _), ct);
+            }
+        }
+
+        if (btn is null)
+            return (IntPtr.Zero, false, "Không tìm thấy nút '[ Setting Tự Động ]' trên cửa sổ Alla AI.");
+
+        // 3. Bấm nút "[ Setting Tự Động ]" (async fire-and-forget đề phòng ShowDialog modal)
+        var (ok, _, err) = await ActivateButtonAsync(mainHwnd, btn, ControlClickMethod.UiAutomationInvoke, fireAndForgetForModalDialog: true, ct);
+        if (!ok)
+        {
+            (ok, _, err) = await ActivateButtonAsync(mainHwnd, btn, ControlClickMethod.MouseMessages, fireAndForgetForModalDialog: true, ct);
+            if (!ok)
+                return (IntPtr.Zero, false, err ?? "Không thể bấm nút '[ Setting Tự Động ]'.");
+        }
+
+        // 4. Chờ cửa sổ mới hoặc panel Setting Tự Động hiện ra
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < 2500)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            // Ưu tiên phát hiện top-level Window mới của cùng PID
+            var nowHwnds = FindVisibleTopLevelWindowsByPid(pid);
+            foreach (IntPtr h in nowHwnds)
+            {
+                if (!beforeHwnds.Contains(h) && h != mainHwnd)
+                {
+                    if (User32.GetWindowRect(h, out var r) && r.Width >= 250 && r.Height >= 180)
+                        return (h, true, null);
+                }
+            }
+
+            // Kiểm tra panel overlay ngay bên trong mainHwnd
+            var detected = await Task.Run(() => FindExistingSettingUi(pid, mainHwnd), ct);
+            if (detected.SettingHwnd != IntPtr.Zero)
+                return (detected.SettingHwnd, detected.IsSeparateWindow, null);
+
+            await Task.Delay(120, ct);
+        }
+
+        return (IntPtr.Zero, false, "Đã bấm '[ Setting Tự Động ]' nhưng không phát hiện thấy cửa sổ Setting Tự Động.");
+    }
+
+    private static (IntPtr SettingHwnd, bool IsSeparateWindow) FindExistingSettingUi(uint pid, IntPtr mainHwnd)
+    {
+        var hwnds = FindVisibleTopLevelWindowsByPid(pid);
+
+        // Kiểm tra các cửa sổ phụ trước
+        foreach (IntPtr h in hwnds)
+        {
+            if (h == mainHwnd)
+                continue;
+
+            string title = ProcessWindowScanner.NormalizeControlText(User32.ReadWindowText(h));
+            if (title.Contains("Setting Tự Động", StringComparison.OrdinalIgnoreCase)
+                || title.Contains("Setting tu dong", StringComparison.OrdinalIgnoreCase))
+            {
+                return (h, true);
+            }
+
+            if (User32.GetWindowRect(h, out var r) && r.Width >= 300 && r.Height >= 220 && ContainsSettingAutoSignature(h))
+                return (h, true);
+        }
+
+        // Kiểm tra xem có phải overlay ngay bên trong mainHwnd không
+        if (ContainsSettingAutoSignature(mainHwnd))
+            return (mainHwnd, false);
+
+        return (IntPtr.Zero, false);
+    }
+
+    private static bool ContainsSettingAutoSignature(IntPtr hwnd)
+    {
+        try
+        {
+            AutomationElement? root = AutomationElement.FromHandle(hwnd);
+            if (root is null)
+                return false;
+
+            var checkCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox);
+            var checks = root.FindAll(TreeScope.Descendants, checkCond);
+            foreach (AutomationElement cb in checks)
+            {
+                try
+                {
+                    string norm = ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(cb));
+                    if (norm.Contains("Tự nhận EXP offline", StringComparison.OrdinalIgnoreCase)
+                        || norm.Contains("Tự động vận tiêu", StringComparison.OrdinalIgnoreCase)
+                        || norm.Contains("Tự login lại nếu dis", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return !cb.Current.IsOffscreen || !cb.Current.BoundingRectangle.IsEmpty;
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+
+        return false;
+    }
+
+    public static bool IsSettingUiStillOpen(uint pid, IntPtr settingHwnd, IntPtr mainHwnd, bool isSeparateWindow)
+    {
+        if (isSeparateWindow)
+            return User32.IsWindow(settingHwnd) && User32.IsWindowVisible(settingHwnd);
+
+        if (!User32.IsWindow(mainHwnd) || !User32.IsWindowVisible(mainHwnd))
+            return false;
+
+        return ContainsSettingAutoSignature(mainHwnd);
+    }
+
+    /// <summary>
+    /// Chụp đúng control tương tác (CheckBox / Button / RadioButton / TabItem) tại tọa độ click trên cửa sổ Setting Tự Động Master.
+    /// </summary>
+    public static CapturedSettingControl? CaptureSettingControlAtPoint(uint pid, IntPtr settingHwnd, System.Drawing.Point screenPt)
+    {
+        try
+        {
+            AutomationElement? hit = null;
+
+            // Cách 1: AutomationElement.FromPoint rồi leo lên cha tối đa 5 cấp
+            try
+            {
+                AutomationElement? raw = AutomationElement.FromPoint(new System.Windows.Point(screenPt.X, screenPt.Y));
+                AutomationElement? cur = raw;
+                for (int depth = 0; depth < 6 && cur is not null; depth++)
+                {
+                    int elPid = cur.Current.ProcessId;
+                    if (elPid != (int)pid)
+                        break;
+
+                    var ct = cur.Current.ControlType;
+                    if (ct == ControlType.CheckBox || ct == ControlType.Button || ct == ControlType.RadioButton || ct == ControlType.TabItem)
+                    {
+                        hit = cur;
+                        break;
+                    }
+
+                    cur = TreeWalker.ControlViewWalker.GetParent(cur);
+                }
+            }
+            catch
+            {
+                // Fallback sang quét theo BoundingRectangle bên dưới
+            }
+
+            AutomationElement? root = AutomationElement.FromHandle(settingHwnd);
+            if (root is null)
+                return null;
+
+            var interactiveCond = new OrCondition(
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.RadioButton),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+
+            var allInteractive = root.FindAll(TreeScope.Descendants, interactiveCond);
+
+            // Cách 2 (fallback nếu FromPoint trượt do lớp khung/border đè): tìm phần tử có BoundingRect nhỏ nhất chứa screenPt
+            if (hit is null)
+            {
+                double bestArea = double.MaxValue;
+                var wp = new System.Windows.Point(screenPt.X, screenPt.Y);
+                foreach (AutomationElement el in allInteractive)
+                {
+                    try
+                    {
+                        Rect r = el.Current.BoundingRectangle;
+                        if (r.IsEmpty || r.Width <= 0 || r.Height <= 0)
+                            continue;
+
+                        if (r.Contains(wp))
+                        {
+                            double area = r.Width * r.Height;
+                            if (area < bestArea)
+                            {
+                                bestArea = area;
+                                hit = el;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            if (hit is null)
+                return null;
+
+            string typeName = hit.Current.ControlType.ProgrammaticName.Replace("ControlType.", "");
+            string displayName = ExtractDisplayName(hit);
+            string normalizedName = ProcessWindowScanner.NormalizeControlText(displayName);
+            string autoId = hit.Current.AutomationId ?? string.Empty;
+
+            if (string.IsNullOrWhiteSpace(normalizedName) && string.IsNullOrWhiteSpace(autoId))
+                return null;
+
+            // Tính OrdinalIndex trong danh sách các phần tử cùng ControlType và cùng NormalizedName trên settingHwnd
+            int ordinal = 0;
+            int foundIdx = 0;
+            Rect hitRect = hit.Current.BoundingRectangle;
+            foreach (AutomationElement el in allInteractive)
+            {
+                try
+                {
+                    string elType = el.Current.ControlType.ProgrammaticName.Replace("ControlType.", "");
+                    if (!string.Equals(elType, typeName, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string elNorm = ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(el));
+                    if (!string.Equals(elNorm, normalizedName, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (Automation.Compare(el, hit))
+                    {
+                        foundIdx = ordinal;
+                        break;
+                    }
+
+                    Rect r = el.Current.BoundingRectangle;
+                    if (!hitRect.IsEmpty && !r.IsEmpty && Math.Abs(r.Left - hitRect.Left) < 3 && Math.Abs(r.Top - hitRect.Top) < 3)
+                    {
+                        foundIdx = ordinal;
+                        break;
+                    }
+
+                    ordinal++;
+                }
+                catch { }
+            }
+
+            return new CapturedSettingControl(hit, typeName, displayName, normalizedName, autoId, foundIdx);
+        }
+        catch (Exception ex)
+        {
+            DebugLogger.Debug($"CaptureSettingControlAtPoint lỗi: {ex.Message}");
+            return null;
+        }
+    }
+
+    public static ToggleState? TryReadToggleState(AutomationElement? element)
+    {
+        if (element is null)
+            return null;
+
+        try
+        {
+            if (element.TryGetCurrentPattern(TogglePattern.Pattern, out object? obj) && obj is TogglePattern tp)
+                return tp.Current.ToggleState;
+        }
+        catch { }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Áp dụng hành động Click hoặc Shift+Click đã ghi nhận từ Master sang một cửa sổ Setting Tự Động đích.
+    /// </summary>
+    public static async Task<(bool Ok, string MethodUsed, string? Error)> ApplySettingActionAsync(
+        IntPtr targetSettingHwnd,
+        SettingMirrorAction action,
+        CancellationToken ct)
+    {
+        if (!User32.IsWindow(targetSettingHwnd))
+            return (false, "UIA", "Cửa sổ Setting Tự Động đích đã đóng.");
+
+        var targetEl = await Task.Run(() => FindMatchingSettingControl(targetSettingHwnd, action), ct);
+        if (targetEl is null)
+            return (false, "UIA", $"Không tìm thấy {action.ControlTypeName} '{action.NormalizedName}' trên cửa sổ Setting Tự Động đích.");
+
+        // 1. Nếu là SHIFT + CLICK -> bắt buộc dùng SendInput giữ VK_LSHIFT thật để WPF Keyboard.Modifiers nhận diện 100%
+        if (action.IsShiftClick)
+        {
+            try
+            {
+                if (targetEl.TryGetCurrentPattern(ScrollItemPattern.Pattern, out object? scObj) && scObj is ScrollItemPattern scrollPattern)
+                    scrollPattern.ScrollIntoView();
+            }
+            catch { }
+
+            BringWindowForeground(targetSettingHwnd);
+            await Task.Delay(50, ct);
+
+            Rect rect = targetEl.Current.BoundingRectangle;
+            if (rect.IsEmpty || rect.Width <= 0 || rect.Height <= 0)
+                return (false, "Shift+Click", $"Không lấy được tọa độ hiển thị của '{action.NormalizedName}' để Shift+Click.");
+
+            // Với CheckBox: bấm vào ô vuông tick bên trái (tránh đè trúng nút phụ kế bên như 'Tiến độ...', 'Tua vận tiêu')
+            int clickX = string.Equals(action.ControlTypeName, "CheckBox", StringComparison.OrdinalIgnoreCase)
+                ? (int)(rect.Left + Math.Min(12.0, rect.Width / 2.0))
+                : (int)(rect.Left + rect.Width / 2.0);
+            int clickY = (int)(rect.Top + rect.Height / 2.0);
+
+            await User32.SendHardwareClickAsync(clickX, clickY, holdShift: true, ct);
+            return (true, $"Shift+Click @ ({clickX},{clickY})", null);
+        }
+
+        // 2. Click thường (chạy ngầm qua UI Automation, không chiếm chuột/focus)
+        if (string.Equals(action.ControlTypeName, "CheckBox", StringComparison.OrdinalIgnoreCase))
+        {
+            if (targetEl.TryGetCurrentPattern(TogglePattern.Pattern, out object? togObj) && togObj is TogglePattern tp)
+            {
+                ToggleState current = tp.Current.ToggleState;
+                if (action.DesiredToggleState.HasValue && current == action.DesiredToggleState.Value)
+                    return (true, $"UIA CheckBox đã khớp ({current})", null);
+
+                await Task.Run(() => tp.Toggle(), ct);
+                return (true, $"UIA TogglePattern ({current} -> {tp.Current.ToggleState})", null);
+            }
+        }
+        else if (string.Equals(action.ControlTypeName, "TabItem", StringComparison.OrdinalIgnoreCase)
+              || string.Equals(action.ControlTypeName, "RadioButton", StringComparison.OrdinalIgnoreCase))
+        {
+            if (targetEl.TryGetCurrentPattern(SelectionItemPattern.Pattern, out object? selObj) && selObj is SelectionItemPattern sp)
+            {
+                await Task.Run(() => sp.Select(), ct);
+                return (true, "UIA SelectionItemPattern", null);
+            }
+        }
+
+        if (targetEl.TryGetCurrentPattern(InvokePattern.Pattern, out object? invObj) && invObj is InvokePattern ip)
+        {
+            var task = Task.Run(() =>
+            {
+                try { ip.Invoke(); }
+                catch (Exception ex) { DebugLogger.Debug($"UIA Setting Invoke kết thúc: {ex.Message}"); }
+            });
+            await Task.WhenAny(task, Task.Delay(900, ct));
+            return (true, "UIA InvokePattern", null);
+        }
+
+        // Fallback PostMessage click tọa độ client
+        Rect fbRect = targetEl.Current.BoundingRectangle;
+        if (!fbRect.IsEmpty && fbRect.Width > 0 && fbRect.Height > 0)
+        {
+            int sx = string.Equals(action.ControlTypeName, "CheckBox", StringComparison.OrdinalIgnoreCase)
+                ? (int)(fbRect.Left + Math.Min(12.0, fbRect.Width / 2.0))
+                : (int)(fbRect.Left + fbRect.Width / 2.0);
+            int sy = (int)(fbRect.Top + fbRect.Height / 2.0);
+            var pt = new User32.POINT { X = sx, Y = sy };
+            if (User32.ScreenToClient(targetSettingHwnd, ref pt))
+            {
+                IntPtr lParam = User32.MakeLParam(pt.X, pt.Y);
+                User32.PostMessage(targetSettingHwnd, User32.WM_MOUSEMOVE, IntPtr.Zero, lParam);
+                bool down = User32.PostMessage(targetSettingHwnd, User32.WM_LBUTTONDOWN, (IntPtr)User32.MK_LBUTTON, lParam);
+                await Task.Delay(30, ct);
+                bool up = User32.PostMessage(targetSettingHwnd, User32.WM_LBUTTONUP, IntPtr.Zero, lParam);
+                if (down && up)
+                    return (true, $"PostMessage @ Client({pt.X},{pt.Y})", null);
+            }
+        }
+
+        return (false, "UIA", $"Không thể kích hoạt {action.ControlTypeName} '{action.NormalizedName}'.");
+    }
+
+    private static AutomationElement? FindMatchingSettingControl(IntPtr settingHwnd, SettingMirrorAction action)
+    {
+        try
+        {
+            AutomationElement? root = AutomationElement.FromHandle(settingHwnd);
+            if (root is null)
+                return null;
+
+            ControlType ct = action.ControlTypeName switch
+            {
+                "CheckBox" => ControlType.CheckBox,
+                "RadioButton" => ControlType.RadioButton,
+                "TabItem" => ControlType.TabItem,
+                _ => ControlType.Button
+            };
+
+            var found = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ct));
+            var exactList = new List<AutomationElement>();
+            AutomationElement? containsFallback = null;
+
+            foreach (AutomationElement el in found)
+            {
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(action.AutomationId))
+                    {
+                        string id = el.Current.AutomationId ?? string.Empty;
+                        if (string.Equals(id, action.AutomationId, StringComparison.OrdinalIgnoreCase))
+                            return el;
+                    }
+
+                    string norm = ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(el));
+                    if (string.Equals(norm, action.NormalizedName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        exactList.Add(el);
+                    }
+                    else if (containsFallback is null
+                        && action.NormalizedName.Length >= 6
+                        && (norm.Contains(action.NormalizedName, StringComparison.OrdinalIgnoreCase)
+                            || action.NormalizedName.Contains(norm, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        containsFallback = el;
+                    }
+                }
+                catch { }
+            }
+
+            if (exactList.Count > 0)
+            {
+                int idx = Math.Clamp(action.OrdinalIndex, 0, exactList.Count - 1);
+                return exactList[idx];
+            }
+
+            return containsFallback;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static async Task CloseSettingWindowAsync(IntPtr settingHwnd, bool isSeparateWindow, CancellationToken ct)
+    {
+        if (!User32.IsWindow(settingHwnd))
+            return;
+
+        var closeBtn = await Task.Run(() => FindBestButton(settingHwnd, "Đóng", out _), ct);
+        if (closeBtn is not null)
+        {
+            await ActivateButtonAsync(settingHwnd, closeBtn, ControlClickMethod.UiAutomationInvoke, fireAndForgetForModalDialog: true, ct);
+            return;
+        }
+
+        if (isSeparateWindow)
+            User32.PostMessage(settingHwnd, User32.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    public static void BringWindowForeground(IntPtr hwnd)
+    {
+        if (!User32.IsWindow(hwnd))
+            return;
+
+        if (User32.IsIconic(hwnd))
+            User32.ShowWindow(hwnd, User32.SW_RESTORE);
+
+        User32.BringWindowToTop(hwnd);
+        User32.SetForegroundWindow(hwnd);
+    }
+
+    #endregion
 }

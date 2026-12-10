@@ -8,6 +8,19 @@ namespace BotManager.Native;
 public static partial class User32
 {
     public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    public delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+    public const int WH_MOUSE_LL = 14;
+    public const int VK_SHIFT = 0x10;
+    public const int VK_LSHIFT = 0xA0;
+    public const int MK_SHIFT = 0x0004;
+    public const uint GA_ROOT = 2;
+
+    public const uint INPUT_MOUSE = 0;
+    public const uint INPUT_KEYBOARD = 1;
+    public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+    public const uint MOUSEEVENTF_LEFTUP = 0x0004;
+    public const uint KEYEVENTF_KEYUP = 0x0002;
 
     #region Window Messages & Constants
 
@@ -104,6 +117,60 @@ public static partial class User32
     {
         public int X;
         public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MSLLHOOKSTRUCT
+    {
+        public POINT pt;
+        public uint mouseData;
+        public uint flags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct INPUT
+    {
+        public uint type;
+        public INPUTUNION u;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    public struct INPUTUNION
+    {
+        [FieldOffset(0)] public MOUSEINPUT mi;
+        [FieldOffset(0)] public KEYBDINPUT ki;
+        [FieldOffset(0)] public HARDWAREINPUT hi;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MOUSEINPUT
+    {
+        public int dx;
+        public int dy;
+        public uint mouseData;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct KEYBDINPUT
+    {
+        public ushort wVk;
+        public ushort wScan;
+        public uint dwFlags;
+        public uint time;
+        public IntPtr dwExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct HARDWAREINPUT
+    {
+        public uint uMsg;
+        public ushort wParamL;
+        public ushort wParamH;
     }
 
     #endregion
@@ -225,6 +292,38 @@ public static partial class User32
     [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool GetCursorPos(out POINT lpPoint);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool SetCursorPos(int x, int y);
+
+    [LibraryImport("user32.dll")]
+    public static partial IntPtr WindowFromPoint(POINT point);
+
+    [LibraryImport("user32.dll")]
+    public static partial IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+
+    [LibraryImport("user32.dll")]
+    public static partial IntPtr GetForegroundWindow();
+
+    [LibraryImport("user32.dll")]
+    public static partial short GetAsyncKeyState(int vKey);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool UnhookWindowsHookEx(IntPtr hhk);
+
+    [LibraryImport("user32.dll")]
+    public static partial IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr GetModuleHandle(string? lpModuleName);
 
     [LibraryImport("user32.dll", EntryPoint = "FindWindowW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
     public static partial IntPtr FindWindow(string? lpClassName, string? lpWindowName);
@@ -358,6 +457,101 @@ public static partial class User32
             lParam |= (1u << 30) | (1u << 31);
 
         return (IntPtr)unchecked((int)lParam);
+    }
+
+    public static bool IsShiftKeyDown()
+    {
+        return (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0
+            || (GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0;
+    }
+
+    /// <summary>
+    /// Gửi thao tác Click chuột trái (có thể giữ kèm phím Shift phần cứng qua SendInput) tại tọa độ màn hình.
+    /// Đảm bảo WPF Keyboard.Modifiers & ModifierKeys.Shift nhận diện chính xác 100%.
+    /// </summary>
+    public static async Task SendHardwareClickAsync(int screenX, int screenY, bool holdShift, CancellationToken ct)
+    {
+        int cbSize = Marshal.SizeOf<INPUT>();
+        ushort shiftScan = (ushort)MapVirtualKey((uint)VK_LSHIFT, MAPVK_VK_TO_VSC);
+
+        if (holdShift)
+        {
+            var shiftDown = new[]
+            {
+                new INPUT
+                {
+                    type = INPUT_KEYBOARD,
+                    u = new INPUTUNION
+                    {
+                        ki = new KEYBDINPUT
+                        {
+                            wVk = (ushort)VK_LSHIFT,
+                            wScan = shiftScan,
+                            dwFlags = 0
+                        }
+                    }
+                }
+            };
+            SendInput(1, shiftDown, cbSize);
+            await Task.Delay(25, ct);
+        }
+
+        try
+        {
+            SetCursorPos(screenX, screenY);
+            await Task.Delay(20, ct);
+
+            var mouseDown = new[]
+            {
+                new INPUT
+                {
+                    type = INPUT_MOUSE,
+                    u = new INPUTUNION
+                    {
+                        mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTDOWN }
+                    }
+                }
+            };
+            var mouseUp = new[]
+            {
+                new INPUT
+                {
+                    type = INPUT_MOUSE,
+                    u = new INPUTUNION
+                    {
+                        mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTUP }
+                    }
+                }
+            };
+
+            SendInput(1, mouseDown, cbSize);
+            await Task.Delay(30, ct);
+            SendInput(1, mouseUp, cbSize);
+            await Task.Delay(25, ct);
+        }
+        finally
+        {
+            if (holdShift)
+            {
+                var shiftUp = new[]
+                {
+                    new INPUT
+                    {
+                        type = INPUT_KEYBOARD,
+                        u = new INPUTUNION
+                        {
+                            ki = new KEYBDINPUT
+                            {
+                                wVk = (ushort)VK_LSHIFT,
+                                wScan = shiftScan,
+                                dwFlags = KEYEVENTF_KEYUP
+                            }
+                        }
+                    }
+                };
+                SendInput(1, shiftUp, cbSize);
+            }
+        }
     }
 
     private static bool IsExtendedKey(Keys key)
