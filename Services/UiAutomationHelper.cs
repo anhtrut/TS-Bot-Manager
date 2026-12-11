@@ -282,7 +282,7 @@ public static class UiAutomationHelper
             {
                 if (fireAndForgetForModalDialog)
                 {
-                    // Nút "Tải" mở hộp thoại modal OpenFileDialog -> chạy trên thread riêng để không bị chặn chờ dialog đóng
+                    // Nút mở hộp thoại modal (vd: "Tải" OpenFileDialog, "[ Setting Tự Động ]", menu popup) -> chạy trên thread riêng để không chặn
                     _ = Task.Run(() =>
                     {
                         try { invokePattern.Invoke(); }
@@ -292,14 +292,29 @@ public static class UiAutomationHelper
                     return (true, "UIA InvokePattern (async)", null);
                 }
 
+                User32.GetWindowThreadProcessId(windowHwnd, out uint btnPid);
                 var invokeTask = Task.Run(() => invokePattern.Invoke(), ct);
-                var completed = await Task.WhenAny(invokeTask, Task.Delay(3500, ct));
+                var completed = await Task.WhenAny(invokeTask, Task.Delay(320, ct));
                 if (completed == invokeTask)
                 {
                     await invokeTask; // ném lại exception nếu có
+                    if (btnPid != 0)
+                        await TryAutoConfirmDialogsAsync(btnPid, initialWaitMs: 220, ct);
                     return (true, "UIA InvokePattern", null);
                 }
 
+                // Invoke đang bị giữ lại (thường do tiến trình đích vừa mở MessageBox Yes/OK dạng modal)
+                if (btnPid != 0)
+                {
+                    int autoClicks = await TryAutoConfirmDialogsAsync(btnPid, initialWaitMs: 1600, ct);
+                    if (autoClicks > 0)
+                    {
+                        await Task.WhenAny(invokeTask, Task.Delay(600, ct));
+                        return (true, $"UIA InvokePattern (+tự bấm {autoClicks} hộp thoại)", null);
+                    }
+                }
+
+                await Task.WhenAny(invokeTask, Task.Delay(1500, ct));
                 return (true, "UIA InvokePattern (đã gửi, cửa sổ đích đang xử lý)", null);
             }
 
@@ -329,7 +344,15 @@ public static class UiAutomationHelper
         bool up = User32.PostMessage(windowHwnd, User32.WM_LBUTTONUP, IntPtr.Zero, lParam);
 
         if (down && up)
+        {
+            if (!fireAndForgetForModalDialog)
+            {
+                User32.GetWindowThreadProcessId(windowHwnd, out uint postPid);
+                if (postPid != 0)
+                    await TryAutoConfirmDialogsAsync(postPid, initialWaitMs: 300, ct);
+            }
             return (true, $"PostMessage Mouse @ Client({pt.X},{pt.Y})", null);
+        }
 
         return (false, "PostMessage", "PostMessage click thất bại (có thể thiếu quyền Administrator/UIPI).");
     }
@@ -712,7 +735,7 @@ public static class UiAutomationHelper
             return (false, "Flow", $"Không tìm thấy mục '{flowItemText}' trong menu Flow (thấy: {sample}).");
         }
 
-        return await ActivateMenuItemAsync(match, ct);
+        return await ActivateMenuItemAsync(match, ct, targetPid);
     }
 
     private static async Task<List<UiaMenuItemMatch>> WaitForMenuItemsAsync(uint pid, IntPtr mainHwnd, int timeoutMs, CancellationToken ct)
@@ -762,21 +785,41 @@ public static class UiAutomationHelper
         return null;
     }
 
-    public static async Task<(bool Ok, string MethodUsed, string? Error)> ActivateMenuItemAsync(UiaMenuItemMatch item, CancellationToken ct)
+    public static async Task<(bool Ok, string MethodUsed, string? Error)> ActivateMenuItemAsync(
+        UiaMenuItemMatch item,
+        CancellationToken ct,
+        uint targetPidForAutoYes = 0)
     {
+        uint pidToCheck = targetPidForAutoYes;
+        if (pidToCheck == 0 && User32.IsWindow(item.PopupHwnd))
+            User32.GetWindowThreadProcessId(item.PopupHwnd, out pidToCheck);
+
         try
         {
             if (item.Element.TryGetCurrentPattern(InvokePattern.Pattern, out object? invObj)
                 && invObj is InvokePattern invokePattern)
             {
-                // Chạy trên Task.Run riêng để không bị treo nếu dòng menu mở hộp thoại xác nhận modal
+                // Chạy trên Task.Run riêng để không bị treo nếu dòng menu mở hộp thoại xác nhận Yes/OK modal
                 var task = Task.Run(() =>
                 {
                     try { invokePattern.Invoke(); }
                     catch (Exception ex) { DebugLogger.Debug($"UIA MenuItem Invoke kết thúc: {ex.Message}"); }
                 });
-                await Task.WhenAny(task, Task.Delay(900, ct));
-                return (true, $"UIA MenuItem Invoke ('{item.NormalizedName}')", null);
+                var done = await Task.WhenAny(task, Task.Delay(260, ct));
+                bool stillBlocked = done != task;
+
+                int autoConfirmed = 0;
+                if (pidToCheck != 0)
+                {
+                    autoConfirmed = await TryAutoConfirmDialogsAsync(
+                        pidToCheck,
+                        initialWaitMs: stillBlocked ? 1800 : 650,
+                        ct,
+                        followUpWaitAfterYesMs: 2600);
+                }
+
+                string suffix = autoConfirmed > 0 ? $" + tự bấm {autoConfirmed} hộp thoại Yes/OK" : string.Empty;
+                return (true, $"UIA MenuItem Invoke ('{item.NormalizedName}'{suffix})", null);
             }
         }
         catch (Exception ex)
@@ -799,15 +842,312 @@ public static class UiAutomationHelper
                 await Task.Delay(35, ct);
                 bool up = User32.PostMessage(item.PopupHwnd, User32.WM_LBUTTONUP, IntPtr.Zero, lParam);
                 if (down && up)
+                {
+                    if (pidToCheck != 0)
+                        await TryAutoConfirmDialogsAsync(pidToCheck, initialWaitMs: 650, ct, followUpWaitAfterYesMs: 2600);
                     return (true, $"PostMessage MenuItem @ ({pt.X},{pt.Y})", null);
+                }
             }
 
             await User32.SendHardwareClickAsync(sx, sy, holdShift: false, ct);
+            if (pidToCheck != 0)
+                await TryAutoConfirmDialogsAsync(pidToCheck, initialWaitMs: 650, ct, followUpWaitAfterYesMs: 2600);
             return (true, $"HardwareClick MenuItem @ ({sx},{sy})", null);
         }
 
         return (false, "UIA", $"Không thể kích hoạt dòng menu '{item.NormalizedName}'.");
     }
+
+    #region Tự động bấm Yes / OK cho mọi hộp thoại xác nhận & thông báo (chạy ngầm không chiếm chuột)
+
+    private enum DialogAutoClickKind
+    {
+        None,
+        Yes,
+        Ok
+    }
+
+    /// <summary>
+    /// Theo dõi và tự động bấm Yes (ưu tiên) và/hoặc OK cho các hộp thoại MessageBox (#32770) hoặc popup xác nhận/thông báo
+    /// phát sinh trên tiến trình targetPid (vd: "Xác nhận mở thêm thùng" -> Yes -> "Mở rộng thành công" -> OK).
+    /// Tự động gia hạn thời gian chờ sau khi bấm Yes để hứng kịp hộp thoại OK trả về từ server.
+    /// Tuyệt đối bỏ qua OpenFileDialog/SaveFileDialog (chứa 1148/1152 hoặc Edit/ListView).
+    /// </summary>
+    public static async Task<int> TryAutoConfirmDialogsAsync(
+        uint targetPid,
+        int initialWaitMs,
+        CancellationToken ct,
+        int followUpWaitAfterYesMs = 2600)
+    {
+        if (targetPid == 0)
+            return 0;
+
+        int totalClicked = 0;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        long deadlineMs = Math.Max(100, initialWaitMs);
+
+        while (sw.ElapsedMilliseconds < deadlineMs)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            DialogAutoClickKind clicked = await Task.Run(() => ClickAnyConfirmOrOkDialogOnce(targetPid), ct);
+            if (clicked == DialogAutoClickKind.Yes)
+            {
+                totalClicked++;
+                // Sau khi bấm Yes, tiến trình game thường gọi server rồi hiện hộp thoại OK -> gia hạn để bắt trọn hộp thoại OK
+                deadlineMs = Math.Max(deadlineMs, sw.ElapsedMilliseconds + followUpWaitAfterYesMs);
+                await Task.Delay(120, ct);
+            }
+            else if (clicked == DialogAutoClickKind.Ok)
+            {
+                totalClicked++;
+                // Đã bấm OK -> chờ thêm ngắn phòng có thêm thông báo kế tiếp rồi thoát nhanh
+                deadlineMs = sw.ElapsedMilliseconds + 350;
+                await Task.Delay(100, ct);
+            }
+            else
+            {
+                await Task.Delay(60, ct);
+            }
+        }
+
+        return totalClicked;
+    }
+
+    /// <summary>
+    /// Dọn nhanh mọi hộp thoại Yes/OK đang mở sẵn trên tiến trình (tránh kẹt hộp thoại OK trả về trễ trước khi chuyển tab/lệnh kế tiếp).
+    /// </summary>
+    public static int SweepExistingConfirmOrOkDialogs(uint targetPid)
+    {
+        if (targetPid == 0)
+            return 0;
+
+        int cleared = 0;
+        for (int i = 0; i < 4; i++)
+        {
+            var kind = ClickAnyConfirmOrOkDialogOnce(targetPid);
+            if (kind == DialogAutoClickKind.None)
+                break;
+
+            cleared++;
+            Thread.Sleep(70);
+        }
+
+        return cleared;
+    }
+
+    private static DialogAutoClickKind ClickAnyConfirmOrOkDialogOnce(uint targetPid)
+    {
+        var hwnds = FindVisibleTopLevelWindowsByPid(targetPid);
+        if (hwnds.Count == 0)
+            return DialogAutoClickKind.None;
+
+        // Lượt 1: Hộp thoại MessageBox Win32 chuẩn (#32770) — cực nhanh, chạy ngầm 100% không chiếm chuột
+        foreach (IntPtr hwnd in hwnds)
+        {
+            try
+            {
+                string cls = User32.ReadClassName(hwnd);
+                if (!string.Equals(cls, "#32770", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                // Bỏ qua tuyệt đối OpenFileDialog / SaveFileDialog (nút Tải Config Bank)
+                if (User32.GetDlgItem(hwnd, User32.DLG_FILENAME_COMBO_ID) != IntPtr.Zero
+                    || User32.GetDlgItem(hwnd, User32.DLG_FILENAME_EDIT_ID) != IntPtr.Zero)
+                {
+                    continue;
+                }
+
+                // Kiểm tra các control con: MessageBox chuẩn chỉ có Button & Static, KHÔNG có Edit/ListView/ComboBox/DirectUIHWND
+                bool hasComplexControl = false;
+                var childButtons = new List<(IntPtr Hwnd, int CtrlId, string Text)>();
+
+                User32.EnumChildWindows(hwnd, (childHwnd, _) =>
+                {
+                    string childCls = User32.ReadClassName(childHwnd);
+                    if (string.Equals(childCls, "DirectUIHWND", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(childCls, "SysListView32", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(childCls, "SysTreeView32", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(childCls, "Edit", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(childCls, "ComboBox", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(childCls, "ComboBoxEx32", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(childCls, "ListBox", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasComplexControl = true;
+                        return false;
+                    }
+
+                    if (string.Equals(childCls, "Button", StringComparison.OrdinalIgnoreCase)
+                        && User32.IsWindowVisible(childHwnd)
+                        && User32.IsWindowEnabled(childHwnd))
+                    {
+                        int id = User32.GetDlgCtrlID(childHwnd);
+                        string txt = CleanDialogButtonText(User32.ReadWindowText(childHwnd));
+                        childButtons.Add((childHwnd, id, txt));
+                    }
+
+                    return true;
+                }, IntPtr.Zero);
+
+                if (hasComplexControl || childButtons.Count == 0 || childButtons.Count > 4)
+                    continue;
+
+                string title = User32.ReadWindowText(hwnd);
+
+                // Ưu tiên 1: Nút Yes (IDYES = 6 hoặc chữ Yes / Có / Đồng ý)
+                var yesBtn = childButtons.FirstOrDefault(b => b.CtrlId == User32.IDYES)
+                          != default
+                    ? childButtons.First(b => b.CtrlId == User32.IDYES)
+                    : childButtons.FirstOrDefault(b => IsYesButtonText(b.Text));
+
+                if (yesBtn.Hwnd != IntPtr.Zero)
+                {
+                    TriggerWin32DialogButton(hwnd, yesBtn.Hwnd, yesBtn.CtrlId != 0 ? yesBtn.CtrlId : User32.IDYES);
+                    DebugLogger.Info($"[Auto-Yes] PID={targetPid} ('{title}'): Tự động bấm '{yesBtn.Text}' (ID={yesBtn.CtrlId}).");
+                    return DialogAutoClickKind.Yes;
+                }
+
+                // Ưu tiên 2: Nút OK (IDOK = 1 hoặc chữ OK)
+                var okBtn = childButtons.FirstOrDefault(b => b.CtrlId == User32.IDOK)
+                         != default
+                    ? childButtons.First(b => b.CtrlId == User32.IDOK)
+                    : childButtons.FirstOrDefault(b => IsOkButtonText(b.Text));
+
+                if (okBtn.Hwnd != IntPtr.Zero)
+                {
+                    TriggerWin32DialogButton(hwnd, okBtn.Hwnd, okBtn.CtrlId != 0 ? okBtn.CtrlId : User32.IDOK);
+                    DebugLogger.Info($"[Auto-OK] PID={targetPid} ('{title}'): Tự động bấm '{okBtn.Text}' (ID={okBtn.CtrlId}).");
+                    return DialogAutoClickKind.Ok;
+                }
+            }
+            catch { }
+        }
+
+        // Lượt 2: Dự phòng hộp thoại xác nhận/thông báo WPF tùy biến nhỏ (có Owner, không chứa ô nhập liệu, chỉ 1-3 nút)
+        foreach (IntPtr hwnd in hwnds)
+        {
+            try
+            {
+                string cls = User32.ReadClassName(hwnd);
+                if (string.Equals(cls, "#32770", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                // Chỉ kiểm tra cửa sổ con có Owner (modal/popup thuộc tiến trình) và kích thước nhỏ gọn
+                if (User32.GetWindow(hwnd, User32.GW_OWNER) == IntPtr.Zero)
+                    continue;
+
+                if (!User32.GetWindowRect(hwnd, out var rect))
+                    continue;
+
+                if (rect.Width < 140 || rect.Height < 70 || rect.Width > 650 || rect.Height > 420)
+                    continue;
+
+                string title = User32.ReadWindowText(hwnd);
+                if (title.Contains("Alla", StringComparison.OrdinalIgnoreCase)
+                    || title.Contains("Setting Tự Động", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                AutomationElement? root = AutomationElement.FromHandle(hwnd);
+                if (root is null)
+                    continue;
+
+                // Bỏ qua nếu hộp thoại có ô nhập liệu/chọn lựa (không phải hộp thoại xác nhận/thông báo đơn thuần)
+                var inputCond = new OrCondition(
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ComboBox),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.DataGrid));
+                if (root.FindFirst(TreeScope.Descendants, inputCond) is not null)
+                    continue;
+
+                var btnCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
+                var buttons = root.FindAll(TreeScope.Descendants, btnCond);
+                if (buttons.Count == 0 || buttons.Count > 4)
+                    continue;
+
+                AutomationElement? wpfYes = null;
+                AutomationElement? wpfOk = null;
+                string wpfYesText = string.Empty;
+                string wpfOkText = string.Empty;
+
+                foreach (AutomationElement b in buttons)
+                {
+                    try
+                    {
+                        if (!b.Current.IsEnabled)
+                            continue;
+
+                        string txt = CleanDialogButtonText(ExtractDisplayName(b));
+                        if (wpfYes is null && IsYesButtonText(txt))
+                        {
+                            wpfYes = b;
+                            wpfYesText = txt;
+                        }
+                        else if (wpfOk is null && IsOkButtonText(txt))
+                        {
+                            wpfOk = b;
+                            wpfOkText = txt;
+                        }
+                    }
+                    catch { }
+                }
+
+                if (wpfYes is not null && wpfYes.TryGetCurrentPattern(InvokePattern.Pattern, out object? yObj) && yObj is InvokePattern yIp)
+                {
+                    yIp.Invoke();
+                    DebugLogger.Info($"[Auto-Yes WPF] PID={targetPid} ('{title}'): Tự động bấm '{wpfYesText}'.");
+                    return DialogAutoClickKind.Yes;
+                }
+
+                if (wpfOk is not null && wpfOk.TryGetCurrentPattern(InvokePattern.Pattern, out object? oObj) && oObj is InvokePattern oIp)
+                {
+                    oIp.Invoke();
+                    DebugLogger.Info($"[Auto-OK WPF] PID={targetPid} ('{title}'): Tự động bấm '{wpfOkText}'.");
+                    return DialogAutoClickKind.Ok;
+                }
+            }
+            catch { }
+        }
+
+        return DialogAutoClickKind.None;
+    }
+
+    private static void TriggerWin32DialogButton(IntPtr dlgHwnd, IntPtr btnHwnd, int ctrlId)
+    {
+        // Gửi WM_COMMAND trực tiếp vào DialogProc -> hoạt động chính xác 100% ở chế độ nền (không cần focus, không chiếm chuột)
+        User32.PostMessage(dlgHwnd, User32.WM_COMMAND, User32.MakeWParam(ctrlId, 0), btnHwnd);
+        Thread.Sleep(45);
+
+        // Dự phòng BM_CLICK nếu dialog vẫn chưa đóng
+        if (User32.IsWindow(dlgHwnd) && User32.IsWindowVisible(dlgHwnd) && User32.IsWindow(btnHwnd))
+        {
+            User32.PostMessage(btnHwnd, User32.BM_CLICK, IntPtr.Zero, IntPtr.Zero);
+        }
+    }
+
+    private static string CleanDialogButtonText(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return string.Empty;
+
+        return ProcessWindowScanner.NormalizeControlText(raw.Replace("&", string.Empty)).Trim();
+    }
+
+    private static bool IsYesButtonText(string cleaned)
+    {
+        return string.Equals(cleaned, "Yes", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(cleaned, "Có", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(cleaned, "Đồng ý", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(cleaned, "Xác nhận", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsOkButtonText(string cleaned)
+    {
+        return string.Equals(cleaned, "OK", StringComparison.OrdinalIgnoreCase);
+    }
+
+    #endregion
 
     /// <summary>
     /// Mở cửa sổ/panel "[ Setting Tự Động ]" trên tiến trình Alla AI (tự mở "Menu & Party" nếu đang thu gọn).
@@ -1163,12 +1503,15 @@ public static class UiAutomationHelper
 
         if (targetEl.TryGetCurrentPattern(InvokePattern.Pattern, out object? invObj) && invObj is InvokePattern ip)
         {
+            User32.GetWindowThreadProcessId(targetSettingHwnd, out uint settingPid);
             var task = Task.Run(() =>
             {
                 try { ip.Invoke(); }
                 catch (Exception ex) { DebugLogger.Debug($"UIA Setting Invoke kết thúc: {ex.Message}"); }
             });
-            await Task.WhenAny(task, Task.Delay(900, ct));
+            var done = await Task.WhenAny(task, Task.Delay(320, ct));
+            if (settingPid != 0)
+                await TryAutoConfirmDialogsAsync(settingPid, initialWaitMs: done != task ? 1400 : 300, ct);
             return (true, "UIA InvokePattern", null);
         }
 
@@ -2540,7 +2883,10 @@ public static class UiAutomationHelper
                     continue;
 
                 await Task.Run(() => ApplySingleScriptSpot(mainHwnd, spot, spec.ClickSaveScript), ct);
-                await Task.Delay(120, ct);
+                if (spec.ClickSaveScript)
+                    await TryAutoConfirmDialogsAsync(pid, initialWaitMs: 450, ct);
+                else
+                    await Task.Delay(120, ct);
             }
 
             // 2. Áp dụng Chế độ chạy (RadioButton + ComboBox Slot)
@@ -2597,7 +2943,7 @@ public static class UiAutomationHelper
                 if (saveCfgBtn is not null && saveCfgBtn.IsEnabled)
                 {
                     await ActivateButtonAsync(mainHwnd, saveCfgBtn, ControlClickMethod.UiAutomationInvoke, fireAndForgetForModalDialog: true, ct);
-                    await Task.Delay(150, ct);
+                    await TryAutoConfirmDialogsAsync(pid, initialWaitMs: 450, ct);
                 }
             }
 
@@ -2750,7 +3096,11 @@ public static class UiAutomationHelper
             && region.SaveScriptBtn.TryGetCurrentPattern(InvokePattern.Pattern, out object? invObj)
             && invObj is InvokePattern ip)
         {
-            try { ip.Invoke(); Thread.Sleep(80); } catch { }
+            _ = Task.Run(() =>
+            {
+                try { ip.Invoke(); } catch { }
+            });
+            Thread.Sleep(100);
         }
     }
 
@@ -3340,6 +3690,7 @@ public static class UiAutomationHelper
         }
 
         bool checkInventoryThreshold = IsExpandInventory5SlotsAction(action);
+        SweepExistingConfirmOrOkDialogs(pid);
 
         if (syncSubAccounts)
         {
@@ -3353,6 +3704,7 @@ public static class UiAutomationHelper
                 for (int t = 0; t < teamTabs.Count; t++)
                 {
                     ct.ThrowIfCancellationRequested();
+                    SweepExistingConfirmOrOkDialogs(pid);
                     var tab = teamTabs[t];
                     var (selOk, _, selErr) = await SelectTabElementAsync(mainHwnd, tab.Element, tab.NormalizedName, ct);
                     if (!selOk)
@@ -3450,7 +3802,7 @@ public static class UiAutomationHelper
             if (match is null)
                 return (false, "Tiện ích", $"Không tìm thấy mục '{action.TargetNormalizedName}' trong menu Tiện ích.");
 
-            return await ActivateMenuItemAsync(match, ct);
+            return await ActivateMenuItemAsync(match, ct, pid);
         }
 
         // Trường hợp 2: Mục cấp 2 (Parent -> Child, vd: Nhà trọ -> ...)
@@ -3514,7 +3866,7 @@ public static class UiAutomationHelper
             if (childMatch is null)
                 return (false, "Tiện ích", $"Không tìm thấy mục con '{action.TargetNormalizedName}' trong '{action.ParentNormalizedName}'.");
 
-            return await ActivateMenuItemAsync(childMatch, ct);
+            return await ActivateMenuItemAsync(childMatch, ct, pid);
         }
         catch (Exception ex)
         {

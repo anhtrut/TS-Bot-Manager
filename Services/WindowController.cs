@@ -411,6 +411,9 @@ public sealed class WindowController
                 await Task.Delay(120, cancellationToken);
             }
 
+            // Dọn sẵn mọi hộp thoại Yes/OK cũ nếu còn sót lại trên tiến trình trước khi bấm nút mới
+            UiAutomationHelper.SweepExistingConfirmOrOkDialogs(target.ProcessId);
+
             var (uiaBtn, discoveredUia) = await Task.Run(() =>
             {
                 var match = UiAutomationHelper.FindBestButton(parentHwnd, buttonText, out var names);

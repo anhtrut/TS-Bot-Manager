@@ -203,15 +203,16 @@ public sealed class MirrorControlService : IDisposable
         {
             DebugLogger.Info($"[Tất cả] Đã bắt được lựa chọn trên Master PID={master.ProcessId}: '{chosenItem.NormalizedName}' (Index={chosenItem.Index}).");
 
+            // Chờ Master hoàn tất xử lý click và tự bấm Yes/OK nếu Master hiện hộp thoại xác nhận/thông báo
+            await Task.Delay(220, ct);
+            await UiAutomationHelper.TryAutoConfirmDialogsAsync(master.ProcessId, initialWaitMs: 550, ct);
+
             if (slaves.Count == 0)
             {
                 EmitStatus($"Đã chọn '{chosenItem.NormalizedName}' trên PID {master.ProcessId}.", Color.FromArgb(37, 99, 235));
                 StopActiveSession(silent: true);
                 return;
             }
-
-            // Chờ Master hoàn tất xử lý click trước khi chuyển sang các tiến trình khác
-            await Task.Delay(280, ct);
 
             int delayMs = Math.Max(150, _getDelayMs());
             int succeeded = 0;
@@ -247,7 +248,7 @@ public sealed class MirrorControlService : IDisposable
                     }
                     else
                     {
-                        var (actOk, method, actErr) = await UiAutomationHelper.ActivateMenuItemAsync(match, ct);
+                        var (actOk, method, actErr) = await UiAutomationHelper.ActivateMenuItemAsync(match, ct, slave.ProcessId);
                         if (actOk)
                         {
                             succeeded++;

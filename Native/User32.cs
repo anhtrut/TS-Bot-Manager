@@ -32,6 +32,8 @@ public static partial class User32
 
     public const int IDOK = 1;
     public const int IDCANCEL = 2;
+    public const int IDYES = 6;
+    public const int IDNO = 7;
     public const int EN_CHANGE = 0x0300;
     public const int CBN_EDITCHANGE = 5;
     public const int DLG_FILENAME_COMBO_ID = 1148; // 0x047C (cmb13)
