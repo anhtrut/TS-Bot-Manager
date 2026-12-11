@@ -97,6 +97,56 @@ public sealed record HpSpSyncSpec(
         NewBuyHp is not null || NewBuySp is not null || NewThresholdHp is not null || NewThresholdSp is not null;
 }
 
+public sealed record ScriptSpotSpec(
+    int SpotNumber,           // 1, 2, 3
+    bool ApplyThisSpot,
+    string FilterLv,
+    string SelectedSpotText,
+    string ScriptName,
+    string MapId,
+    string TrainPoint,
+    string SafeSpot,
+    string MonsterUid,
+    bool AutoSwitchEnabled,
+    string AutoSwitchSlotText,
+    string AutoSwitchLevel);
+
+public sealed record ScriptTrainSyncSpec(
+    ScriptSpotSpec Spot1,
+    ScriptSpotSpec Spot2,
+    ScriptSpotSpec Spot3,
+    int RunModeIndex,         // 0 = Chủ party, 1 = Đơn 5 TV, 2 = Đơn Slot
+    string SingleSlotNumber,  // "1".."5"
+    bool WarpXa,
+    bool WarpCong,
+    bool DungIm,
+    bool ChongToCao,
+    bool LapKenh,
+    bool ClickSaveScript,
+    bool ClickSaveConfig,
+    bool ClickRunTrain);
+
+public sealed record ScriptTrainSnapshot(
+    bool LoadedOk,
+    string? Error,
+    List<string> AvailableSpotItems,
+    List<string> AvailableSwitchSlotItems,
+    ScriptSpotSpec Spot1,
+    int RunModeIndex,
+    string SingleSlotNumber,
+    bool WarpXa,
+    bool WarpCong,
+    bool DungIm,
+    bool ChongToCao,
+    bool LapKenh);
+
+public sealed record ScriptTrainVerifyResult(
+    bool Ok,
+    int MatchedChecks,
+    int TotalChecks,
+    List<string> Mismatches,
+    string? Error);
+
 /// <summary>
 /// Hỗ trợ Windows UI Automation (UIA) để tìm và kích hoạt trực tiếp các nút trong ứng dụng WPF (như AllaBotCS.exe)
 /// mà Win32 EnumChildWindows không nhìn thấy do WPF chỉ dùng 1 HWND duy nhất.
@@ -555,9 +605,22 @@ public static class UiAutomationHelper
     /// <summary>
     /// Mở nút "Tất cả" trên một cửa sổ Alla AI và chờ danh sách MenuItem của ContextMenu hiện ra.
     /// </summary>
-    public static async Task<(List<UiaMenuItemMatch> Items, string? Error)> OpenAllMenuAndScanItemsAsync(
+    public static Task<(List<UiaMenuItemMatch> Items, string? Error)> OpenAllMenuAndScanItemsAsync(
         IntPtr targetHwnd,
         uint targetPid,
+        bool bringToFrontFirst,
+        CancellationToken ct)
+    {
+        return OpenButtonMenuAndScanItemsAsync(targetHwnd, targetPid, "Tất cả", bringToFrontFirst, ct);
+    }
+
+    /// <summary>
+    /// Mở nút menu thả xuống bất kỳ (như "Tất cả" hoặc "Flow") trên cửa sổ Alla AI và chờ danh sách MenuItem hiện ra.
+    /// </summary>
+    public static async Task<(List<UiaMenuItemMatch> Items, string? Error)> OpenButtonMenuAndScanItemsAsync(
+        IntPtr targetHwnd,
+        uint targetPid,
+        string buttonText,
         bool bringToFrontFirst,
         CancellationToken ct)
     {
@@ -576,9 +639,9 @@ public static class UiAutomationHelper
             await Task.Delay(80, ct);
         }
 
-        var btn = await Task.Run(() => FindBestButton(targetHwnd, "Tất cả", out _), ct);
+        var btn = await Task.Run(() => FindBestButton(targetHwnd, buttonText, out _), ct);
         if (btn is null)
-            return ([], "Không tìm thấy nút 'Tất cả' trên cửa sổ Alla AI.");
+            return ([], $"Không tìm thấy nút '{buttonText}' trên cửa sổ Alla AI.");
 
         // Lần 1: Kích hoạt bằng UIA InvokePattern
         await ActivateButtonAsync(targetHwnd, btn, ControlClickMethod.UiAutomationInvoke, fireAndForgetForModalDialog: true, ct);
@@ -587,11 +650,11 @@ public static class UiAutomationHelper
         if (items.Count > 0)
             return (items, null);
 
-        // Lần 2: WPF ContextMenu đôi khi yêu cầu cửa sổ đang foreground + click chuột vào nút "Tất cả"
+        // Lần 2: WPF ContextMenu đôi khi yêu cầu cửa sổ đang foreground + click chuột vào nút
         BringWindowForeground(targetHwnd);
         await Task.Delay(100, ct);
 
-        btn = await Task.Run(() => FindBestButton(targetHwnd, "Tất cả", out _), ct);
+        btn = await Task.Run(() => FindBestButton(targetHwnd, buttonText, out _), ct);
         if (btn is not null)
         {
             await ActivateButtonAsync(targetHwnd, btn, ControlClickMethod.UiAutomationInvoke, fireAndForgetForModalDialog: true, ct);
@@ -605,7 +668,34 @@ public static class UiAutomationHelper
                 return (items, null);
         }
 
-        return ([], "Đã bấm nút 'Tất cả' nhưng không thấy hộp thoại menu xuất hiện.");
+        return ([], $"Đã bấm nút '{buttonText}' nhưng không thấy hộp thoại menu xuất hiện.");
+    }
+
+    /// <summary>
+    /// Mở menu "Flow" trên một tiến trình Alla AI và kích hoạt đúng mục Flow theo tên.
+    /// </summary>
+    public static async Task<(bool Ok, string MethodUsed, string? Error)> ExecuteFlowMenuItemAsync(
+        IntPtr targetHwnd,
+        uint targetPid,
+        string flowItemText,
+        CancellationToken ct)
+    {
+        var (items, openErr) = await OpenButtonMenuAndScanItemsAsync(targetHwnd, targetPid, "Flow", bringToFrontFirst: false, ct);
+        if (items.Count == 0)
+            return (false, "Flow", openErr ?? "Không mở được menu 'Flow'.");
+
+        string targetNorm = ProcessWindowScanner.NormalizeControlText(flowItemText);
+        var match = items.FirstOrDefault(x => string.Equals(x.NormalizedName, targetNorm, StringComparison.OrdinalIgnoreCase))
+                 ?? items.FirstOrDefault(x => x.NormalizedName.Contains(targetNorm, StringComparison.OrdinalIgnoreCase)
+                                           || targetNorm.Contains(x.NormalizedName, StringComparison.OrdinalIgnoreCase));
+
+        if (match is null)
+        {
+            string sample = string.Join(", ", items.Take(8).Select(x => $"'{x.NormalizedName}'"));
+            return (false, "Flow", $"Không tìm thấy mục '{flowItemText}' trong menu Flow (thấy: {sample}).");
+        }
+
+        return await ActivateMenuItemAsync(match, ct);
     }
 
     private static async Task<List<UiaMenuItemMatch>> WaitForMenuItemsAsync(uint pid, IntPtr mainHwnd, int timeoutMs, CancellationToken ct)
@@ -2269,6 +2359,771 @@ public static class UiAutomationHelper
 
         await TryPostClickCheckBoxAsync(settingHwnd, cbEl, ct);
         await Task.Delay(45, ct);
+    }
+
+    #endregion
+
+    #region Khu vực "Script Train" (trong tab "Script Train và Quest") — Đọc mẫu & Đồng bộ xác minh
+
+    /// <summary>
+    /// Chuyển cửa sổ Alla AI vào đúng tab "Script Train và Quest" -> sub-tab "Script Train"
+    /// (không can thiệp Tạo Script Train, Auto Quest, Định nghĩa).
+    /// </summary>
+    public static async Task<(bool Ok, string? Error)> NavigateToScriptTrainSubTabAsync(IntPtr mainHwnd, CancellationToken ct)
+    {
+        if (!User32.IsWindow(mainHwnd))
+            return (false, "Cửa sổ tiến trình không còn tồn tại.");
+
+        if (User32.IsIconic(mainHwnd))
+        {
+            User32.ShowWindow(mainHwnd, User32.SW_RESTORE);
+            await Task.Delay(120, ct);
+        }
+
+        var (topOk, _, topErr) = await SelectTabOrClickAsync(mainHwnd, "Script Train và Quest", ct);
+        if (!topOk)
+            return (false, topErr ?? "Không tìm thấy tab 'Script Train và Quest'.");
+
+        await Task.Delay(180, ct);
+
+        // Chọn chính xác sub-tab "Script Train" (không trùng "Tạo Script Train")
+        var (subOk, _, subErr) = await SelectTabOrClickAsync(mainHwnd, "Script Train", ct);
+        if (!subOk)
+            return (false, subErr ?? "Không tìm thấy sub-tab 'Script Train'.");
+
+        await Task.Delay(160, ct);
+        return (true, null);
+    }
+
+    private sealed record SpotRegionElements(
+        AutomationElement? FilterLvEdit,
+        AutomationElement? SpotCombo,
+        AutomationElement? ScriptNameEdit,
+        AutomationElement? MapEdit,
+        AutomationElement? TrainPointEdit,
+        AutomationElement? SafeSpotEdit,
+        AutomationElement? MonsterUidEdit,
+        AutomationElement? SaveScriptBtn,
+        AutomationElement? AutoSwitchCheckBox,
+        AutomationElement? AutoSwitchSlotCombo,
+        AutomationElement? AutoSwitchLevelEdit);
+
+    /// <summary>
+    /// Đọc trạng thái hiện tại của khu vực Script Train + danh sách bãi quái từ tiến trình mẫu.
+    /// Nếu optionalFilterLv có giá trị, sẽ tạm điền vào ô Lọc Lv bãi quái (±5) để thu hẹp danh sách bãi cần lấy.
+    /// </summary>
+    public static async Task<ScriptTrainSnapshot> ReadScriptTrainSnapshotAsync(
+        IntPtr mainHwnd,
+        string? optionalFilterLv,
+        CancellationToken ct)
+    {
+        var defaultSpot1 = new ScriptSpotSpec(1, true, "", "", "", "", "", "", "", false, "Slot 1 (Chủ PT)", "30");
+        var (navOk, navErr) = await NavigateToScriptTrainSubTabAsync(mainHwnd, ct);
+        if (!navOk)
+            return new ScriptTrainSnapshot(false, navErr, [], [], defaultSpot1, 0, "1", false, false, true, false, false);
+
+        return await Task.Run(() =>
+        {
+            try
+            {
+                AutomationElement? root = AutomationElement.FromHandle(mainHwnd);
+                if (root is null)
+                    return new ScriptTrainSnapshot(false, "Không truy cập được UIA root.", [], [], defaultSpot1, 0, "1", false, false, true, false, false);
+
+                var region1 = LocateSpotRegionElements(root, spotNumber: 1);
+
+                if (!string.IsNullOrWhiteSpace(optionalFilterLv) && region1.FilterLvEdit is not null)
+                {
+                    TrySetEditValue(region1.FilterLvEdit, optionalFilterLv.Trim());
+                    Thread.Sleep(150);
+                }
+
+                var spotItems = ReadComboBoxItems(region1.SpotCombo, out string selectedSpot);
+                var switchSlotItems = ReadComboBoxItems(region1.AutoSwitchSlotCombo, out string selectedSwitchSlot);
+
+                var spot1 = new ScriptSpotSpec(
+                    1,
+                    true,
+                    TryReadEditValue(region1.FilterLvEdit) ?? string.Empty,
+                    selectedSpot,
+                    TryReadEditValue(region1.ScriptNameEdit) ?? string.Empty,
+                    TryReadEditValue(region1.MapEdit) ?? string.Empty,
+                    TryReadEditValue(region1.TrainPointEdit) ?? string.Empty,
+                    TryReadEditValue(region1.SafeSpotEdit) ?? string.Empty,
+                    TryReadEditValue(region1.MonsterUidEdit) ?? string.Empty,
+                    TryReadToggleState(region1.AutoSwitchCheckBox) == ToggleState.On,
+                    string.IsNullOrWhiteSpace(selectedSwitchSlot) ? "Slot 1 (Chủ PT)" : selectedSwitchSlot,
+                    TryReadEditValue(region1.AutoSwitchLevelEdit) ?? "30");
+
+                // Đọc 3 RadioButton chế độ chạy
+                int runMode = 0;
+                var rbAll5 = FindRadioByContains(root, "Chạy đơn cả 5");
+                var rbSlot = FindRadioByContains(root, "Chạy đơn Slot");
+                if (IsRadioSelected(rbAll5)) runMode = 1;
+                else if (IsRadioSelected(rbSlot)) runMode = 2;
+
+                string singleSlot = "1";
+                var singleSlotCombo = FindSingleSlotComboBox(root, rbSlot);
+                if (singleSlotCombo is not null)
+                {
+                    ReadComboBoxItems(singleSlotCombo, out string curSlot);
+                    if (!string.IsNullOrWhiteSpace(curSlot))
+                        singleSlot = curSlot;
+                }
+
+                bool warpXa = TryReadToggleState(FindCheckBoxByName(mainHwnd, "Warp xa")) == ToggleState.On;
+                bool warpCong = TryReadToggleState(FindCheckBoxByName(mainHwnd, "Warp cổng")) == ToggleState.On;
+                bool dungIm = TryReadToggleState(FindCheckBoxByName(mainHwnd, "Đứng im")) == ToggleState.On;
+                bool chongToCao = TryReadToggleState(FindCheckBoxByName(mainHwnd, "Chống tố cáo")) == ToggleState.On;
+                bool lapKenh = TryReadToggleState(FindCheckBoxByName(mainHwnd, "Chế độ lấp kênh")) == ToggleState.On;
+
+                return new ScriptTrainSnapshot(
+                    true,
+                    null,
+                    spotItems,
+                    switchSlotItems,
+                    spot1,
+                    runMode,
+                    singleSlot,
+                    warpXa,
+                    warpCong,
+                    dungIm,
+                    chongToCao,
+                    lapKenh);
+            }
+            catch (Exception ex)
+            {
+                return new ScriptTrainSnapshot(false, ex.Message, [], [], defaultSpot1, 0, "1", false, false, true, false, false);
+            }
+        }, ct);
+    }
+
+    /// <summary>
+    /// Đồng bộ toàn bộ thiết lập khu vực "Script Train" từ cửa sổ giả lập lên 1 tiến trình Alla AI,
+    /// sau đó xác minh lại các trạng thái CheckBox / RadioButton / TextBox.
+    /// </summary>
+    public static async Task<ScriptTrainVerifyResult> SyncAndVerifyScriptTrainOnWindowAsync(
+        IntPtr mainHwnd,
+        uint pid,
+        ScriptTrainSyncSpec spec,
+        CancellationToken ct)
+    {
+        var (navOk, navErr) = await NavigateToScriptTrainSubTabAsync(mainHwnd, ct);
+        if (!navOk)
+            return new ScriptTrainVerifyResult(false, 0, 0, [], navErr);
+
+        try
+        {
+            // 1. Áp dụng từng Bãi Train (1, 2, 3) nếu được bật áp dụng
+            var spots = new[] { spec.Spot1, spec.Spot2, spec.Spot3 };
+            foreach (var spot in spots)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!spot.ApplyThisSpot)
+                    continue;
+
+                await Task.Run(() => ApplySingleScriptSpot(mainHwnd, spot, spec.ClickSaveScript), ct);
+                await Task.Delay(120, ct);
+            }
+
+            // 2. Áp dụng Chế độ chạy (RadioButton + ComboBox Slot)
+            await Task.Run(() =>
+            {
+                AutomationElement? root = AutomationElement.FromHandle(mainHwnd);
+                if (root is null)
+                    return;
+
+                string targetRadioKeyword = spec.RunModeIndex switch
+                {
+                    1 => "Chạy đơn cả 5",
+                    2 => "Chạy đơn Slot",
+                    _ => "Chạy chủ party"
+                };
+
+                var radio = FindRadioByContains(root, targetRadioKeyword);
+                if (radio is not null && radio.TryGetCurrentPattern(SelectionItemPattern.Pattern, out object? selObj) && selObj is SelectionItemPattern sp)
+                {
+                    sp.Select();
+                    Thread.Sleep(50);
+                }
+
+                if (spec.RunModeIndex == 2 && !string.IsNullOrWhiteSpace(spec.SingleSlotNumber))
+                {
+                    var slotCombo = FindSingleSlotComboBox(root, radio);
+                    if (slotCombo is not null)
+                        SelectComboBoxItemByText(slotCombo, spec.SingleSlotNumber);
+                }
+            }, ct);
+
+            // 3. Áp dụng 5 CheckBox Di chuyển Train (chạy ngầm)
+            var checkTargets = new (string Name, bool Expected)[]
+            {
+                ("Warp xa", spec.WarpXa),
+                ("Warp cổng", spec.WarpCong),
+                ("Đứng im", spec.DungIm),
+                ("Chống tố cáo", spec.ChongToCao),
+                ("Chế độ lấp kênh", spec.LapKenh)
+            };
+
+            foreach (var (cbName, expectedOn) in checkTargets)
+            {
+                ct.ThrowIfCancellationRequested();
+                var cb = await Task.Run(() => FindCheckBoxByName(mainHwnd, cbName), ct);
+                if (cb is not null)
+                    await ToggleCheckBoxBackgroundAsync(mainHwnd, cb, expectedOn, ct);
+            }
+
+            // 4. Bấm nút "Lưu cấu hình" trong khu vực Script Train (nếu bật)
+            if (spec.ClickSaveConfig)
+            {
+                var saveCfgBtn = await Task.Run(() => FindBestButton(mainHwnd, "Lưu cấu hình", out _), ct);
+                if (saveCfgBtn is not null && saveCfgBtn.IsEnabled)
+                {
+                    await ActivateButtonAsync(mainHwnd, saveCfgBtn, ControlClickMethod.UiAutomationInvoke, fireAndForgetForModalDialog: true, ct);
+                    await Task.Delay(150, ct);
+                }
+            }
+
+            // 5. Xác minh lại các CheckBox & Bãi 1 (nếu có áp dụng)
+            await Task.Delay(140, ct);
+            int totalChecks = 0;
+            int matchedChecks = 0;
+            var mismatches = new List<string>();
+
+            foreach (var (cbName, expectedOn) in checkTargets)
+            {
+                var cb = await Task.Run(() => FindCheckBoxByName(mainHwnd, cbName), ct);
+                if (cb is null)
+                    continue;
+
+                totalChecks++;
+                bool actual = TryReadToggleState(cb) == ToggleState.On;
+                if (actual == expectedOn)
+                    matchedChecks++;
+                else
+                    mismatches.Add($"{cbName} (Cần={(expectedOn ? "Bật" : "Tắt")})");
+            }
+
+            if (spec.Spot1.ApplyThisSpot)
+            {
+                await Task.Run(() =>
+                {
+                    AutomationElement? root = AutomationElement.FromHandle(mainHwnd);
+                    if (root is null) return;
+                    var r1 = LocateSpotRegionElements(root, 1);
+
+                    VerifyOptionalEdit("Bãi 1 Map", spec.Spot1.MapId, r1.MapEdit, ref totalChecks, ref matchedChecks, mismatches);
+                    VerifyOptionalEdit("Bãi 1 Điểm train", spec.Spot1.TrainPoint, r1.TrainPointEdit, ref totalChecks, ref matchedChecks, mismatches);
+                    VerifyOptionalEdit("Bãi 1 SafeSpot", spec.Spot1.SafeSpot, r1.SafeSpotEdit, ref totalChecks, ref matchedChecks, mismatches);
+                    VerifyOptionalEdit("Bãi 1 UID quái", spec.Spot1.MonsterUid, r1.MonsterUidEdit, ref totalChecks, ref matchedChecks, mismatches);
+                }, ct);
+            }
+
+            // 6. Bấm nút "Chạy Train" trong Script Train nếu người dùng chủ động bật
+            if (spec.ClickRunTrain)
+            {
+                var runBtn = await Task.Run(() => FindBestButton(mainHwnd, "Chạy Train", out _), ct);
+                if (runBtn is not null && runBtn.IsEnabled)
+                {
+                    await ActivateButtonAsync(mainHwnd, runBtn, ControlClickMethod.UiAutomationInvoke, fireAndForgetForModalDialog: true, ct);
+                    await Task.Delay(120, ct);
+                }
+            }
+
+            return new ScriptTrainVerifyResult(true, matchedChecks, totalChecks, mismatches, null);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            DebugLogger.Error($"SyncAndVerifyScriptTrainOnWindowAsync(PID={pid}) lỗi: {ex.Message}");
+            return new ScriptTrainVerifyResult(false, 0, 0, [], ex.Message);
+        }
+    }
+
+    private static void VerifyOptionalEdit(
+        string label,
+        string expected,
+        AutomationElement? editEl,
+        ref int totalChecks,
+        ref int matchedChecks,
+        List<string> mismatches)
+    {
+        string exp = expected.Trim();
+        if (string.IsNullOrEmpty(exp) || editEl is null)
+            return;
+
+        totalChecks++;
+        string actual = TryReadEditValue(editEl) ?? string.Empty;
+        if (string.Equals(exp, actual, StringComparison.OrdinalIgnoreCase))
+            matchedChecks++;
+        else
+            mismatches.Add($"{label} (Cần='{exp}', Thực='{actual}')");
+    }
+
+    private static void ApplySingleScriptSpot(IntPtr mainHwnd, ScriptSpotSpec spot, bool clickSaveScript)
+    {
+        AutomationElement? root = AutomationElement.FromHandle(mainHwnd);
+        if (root is null)
+            return;
+
+        if (spot.SpotNumber >= 2)
+        {
+            ExpandSpotSection(root, spot.SpotNumber);
+            Thread.Sleep(120);
+        }
+
+        var region = LocateSpotRegionElements(root, spot.SpotNumber);
+
+        string effectiveFilterLv = spot.FilterLv.Trim();
+        if (string.IsNullOrEmpty(effectiveFilterLv) && !string.IsNullOrWhiteSpace(spot.SelectedSpotText))
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(spot.SelectedSpotText, @"Lv\.?\s*(\d+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (m.Success)
+                effectiveFilterLv = m.Groups[1].Value;
+        }
+
+        if (!string.IsNullOrEmpty(effectiveFilterLv) && region.FilterLvEdit is not null)
+        {
+            TrySetEditValue(region.FilterLvEdit, effectiveFilterLv);
+            Thread.Sleep(120);
+        }
+
+        if (!string.IsNullOrWhiteSpace(spot.SelectedSpotText) && region.SpotCombo is not null)
+        {
+            SelectComboBoxItemByText(region.SpotCombo, spot.SelectedSpotText);
+            Thread.Sleep(140);
+            region = LocateSpotRegionElements(root, spot.SpotNumber);
+        }
+
+        if (!string.IsNullOrWhiteSpace(spot.ScriptName))
+            TrySetEditValue(region.ScriptNameEdit, spot.ScriptName.Trim());
+        if (!string.IsNullOrWhiteSpace(spot.MapId))
+            TrySetEditValue(region.MapEdit, spot.MapId.Trim());
+        if (!string.IsNullOrWhiteSpace(spot.TrainPoint))
+            TrySetEditValue(region.TrainPointEdit, spot.TrainPoint.Trim());
+        if (!string.IsNullOrWhiteSpace(spot.SafeSpot))
+            TrySetEditValue(region.SafeSpotEdit, spot.SafeSpot.Trim());
+        if (!string.IsNullOrWhiteSpace(spot.MonsterUid))
+            TrySetEditValue(region.MonsterUidEdit, spot.MonsterUid.Trim());
+
+        if (region.AutoSwitchCheckBox is not null
+            && region.AutoSwitchCheckBox.TryGetCurrentPattern(TogglePattern.Pattern, out object? togObj)
+            && togObj is TogglePattern tp)
+        {
+            bool cur = tp.Current.ToggleState == ToggleState.On;
+            if (cur != spot.AutoSwitchEnabled)
+            {
+                tp.Toggle();
+                Thread.Sleep(45);
+            }
+        }
+
+        if (spot.AutoSwitchEnabled)
+        {
+            if (!string.IsNullOrWhiteSpace(spot.AutoSwitchSlotText) && region.AutoSwitchSlotCombo is not null)
+                SelectComboBoxItemByText(region.AutoSwitchSlotCombo, spot.AutoSwitchSlotText);
+            if (!string.IsNullOrWhiteSpace(spot.AutoSwitchLevel) && region.AutoSwitchLevelEdit is not null)
+                TrySetEditValue(region.AutoSwitchLevelEdit, spot.AutoSwitchLevel.Trim());
+        }
+
+        if (clickSaveScript && region.SaveScriptBtn is not null
+            && region.SaveScriptBtn.TryGetCurrentPattern(InvokePattern.Pattern, out object? invObj)
+            && invObj is InvokePattern ip)
+        {
+            try { ip.Invoke(); Thread.Sleep(80); } catch { }
+        }
+    }
+
+    private static void ExpandSpotSection(AutomationElement root, int spotNumber)
+    {
+        string keyword = spotNumber == 2 ? "2. Bãi Train 2" : "3. Bãi Train 3";
+        try
+        {
+            var cond = new OrCondition(
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Group),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Custom));
+
+            foreach (AutomationElement el in root.FindAll(TreeScope.Descendants, cond))
+            {
+                try
+                {
+                    string norm = ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(el));
+                    if (!norm.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out object? expObj) && expObj is ExpandCollapsePattern ep)
+                    {
+                        if (ep.Current.ExpandCollapseState != ExpandCollapseState.Expanded)
+                            ep.Expand();
+                        return;
+                    }
+
+                    if (el.TryGetCurrentPattern(TogglePattern.Pattern, out object? togObj) && togObj is TogglePattern tp)
+                    {
+                        if (tp.Current.ToggleState != ToggleState.On)
+                            tp.Toggle();
+                        return;
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+    }
+
+    private static SpotRegionElements LocateSpotRegionElements(AutomationElement root, int spotNumber)
+    {
+        double y1 = FindLabelTop(root, "1. Bãi Train 1");
+        double y2 = FindLabelTop(root, "2. Bãi Train 2");
+        double y3 = FindLabelTop(root, "3. Bãi Train 3");
+        double yEnd = FindLabelTop(root, "Chạy chủ party");
+
+        double minY = spotNumber switch
+        {
+            1 => double.IsNaN(y1) ? 0 : y1 - 8,
+            2 => double.IsNaN(y2) ? 0 : y2 - 8,
+            _ => double.IsNaN(y3) ? 0 : y3 - 8
+        };
+        double maxY = spotNumber switch
+        {
+            1 => !double.IsNaN(y2) ? y2 : (!double.IsNaN(yEnd) ? yEnd : double.MaxValue),
+            2 => !double.IsNaN(y3) ? y3 : (!double.IsNaN(yEnd) ? yEnd : double.MaxValue),
+            _ => !double.IsNaN(yEnd) ? yEnd : double.MaxValue
+        };
+
+        var edits = CollectVisibleElementsInBand(root, ControlType.Edit, minY, maxY);
+        var combos = CollectVisibleElementsInBand(root, ControlType.ComboBox, minY, maxY);
+        var texts = CollectVisibleElementsInBand(root, ControlType.Text, minY, maxY);
+        var checks = CollectVisibleElementsInBand(root, ControlType.CheckBox, minY, maxY);
+        var buttons = CollectVisibleElementsInBand(root, ControlType.Button, minY, maxY);
+
+        AutomationElement? FindEditAfterLabel(string labelContains)
+        {
+            var lbl = texts.FirstOrDefault(t =>
+                ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(t.El))
+                    .Contains(labelContains, StringComparison.OrdinalIgnoreCase));
+            if (lbl.El is null)
+                return null;
+
+            double midY = lbl.Bounds.Top + lbl.Bounds.Height / 2.0;
+            return edits
+                .Where(e => Math.Abs((e.Bounds.Top + e.Bounds.Height / 2.0) - midY) <= 16
+                         && e.Bounds.Left >= lbl.Bounds.Right - 8)
+                .OrderBy(e => e.Bounds.Left)
+                .Select(e => e.El)
+                .FirstOrDefault();
+        }
+
+        var spotCombo = combos
+            .OrderByDescending(c => c.Bounds.Width)
+            .Select(c => c.El)
+            .FirstOrDefault();
+
+        var autoSwitchCb = checks
+            .Where(c => ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(c.El))
+                .Contains("Tự chuyển sang", StringComparison.OrdinalIgnoreCase))
+            .Select(c => c.El)
+            .FirstOrDefault();
+
+        AutomationElement? autoSwitchSlotCombo = null;
+        if (autoSwitchCb is not null)
+        {
+            Rect cbRect = autoSwitchCb.Current.BoundingRectangle;
+            double cbMidY = cbRect.Top + cbRect.Height / 2.0;
+            autoSwitchSlotCombo = combos
+                .Where(c => c.El != spotCombo && Math.Abs((c.Bounds.Top + c.Bounds.Height / 2.0) - cbMidY) <= 18)
+                .OrderBy(c => c.Bounds.Left)
+                .Select(c => c.El)
+                .FirstOrDefault();
+        }
+
+        var saveScriptBtn = buttons
+            .Where(b => ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(b.El))
+                .Equals("Lưu script", StringComparison.OrdinalIgnoreCase))
+            .Select(b => b.El)
+            .FirstOrDefault();
+
+        return new SpotRegionElements(
+            FilterLvEdit: FindEditAfterLabel("Lọc Lv"),
+            SpotCombo: spotCombo,
+            ScriptNameEdit: FindEditAfterLabel("Tên script"),
+            MapEdit: FindEditAfterLabel("Map:"),
+            TrainPointEdit: FindEditAfterLabel("Điểm train"),
+            SafeSpotEdit: FindEditAfterLabel("SafeSpot"),
+            MonsterUidEdit: FindEditAfterLabel("UID quái"),
+            SaveScriptBtn: saveScriptBtn,
+            AutoSwitchCheckBox: autoSwitchCb,
+            AutoSwitchSlotCombo: autoSwitchSlotCombo,
+            AutoSwitchLevelEdit: FindEditAfterLabel("đạt cấp"));
+    }
+
+    private static double FindLabelTop(AutomationElement root, string keyword)
+    {
+        try
+        {
+            var cond = new OrCondition(
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.RadioButton),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Group));
+
+            foreach (AutomationElement el in root.FindAll(TreeScope.Descendants, cond))
+            {
+                try
+                {
+                    string norm = ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(el));
+                    if (norm.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Rect r = el.Current.BoundingRectangle;
+                        if (!r.IsEmpty && r.Height > 0)
+                            return r.Top;
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+
+        return double.NaN;
+    }
+
+    private static List<(AutomationElement El, Rect Bounds)> CollectVisibleElementsInBand(
+        AutomationElement root,
+        ControlType type,
+        double minY,
+        double maxY)
+    {
+        var list = new List<(AutomationElement, Rect)>();
+        try
+        {
+            var found = root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, type));
+            foreach (AutomationElement el in found)
+            {
+                try
+                {
+                    Rect r = el.Current.BoundingRectangle;
+                    if (r.IsEmpty || r.Width <= 0 || r.Height <= 0)
+                        continue;
+
+                    double midY = r.Top + r.Height / 2.0;
+                    if (midY >= minY && midY <= maxY)
+                        list.Add((el, r));
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return list;
+    }
+
+    private static List<string> ReadComboBoxItems(AutomationElement? comboEl, out string selectedText)
+    {
+        selectedText = string.Empty;
+        var items = new List<string>();
+        if (comboEl is null)
+            return items;
+
+        try
+        {
+            if (comboEl.TryGetCurrentPattern(SelectionPattern.Pattern, out object? selObj) && selObj is SelectionPattern sp)
+            {
+                var curSel = sp.Current.GetSelection();
+                if (curSel.Length > 0)
+                    selectedText = ExtractDisplayName(curSel[0]).Trim();
+            }
+
+            if (string.IsNullOrEmpty(selectedText))
+                selectedText = TryReadEditValue(comboEl) ?? ExtractDisplayName(comboEl).Trim();
+
+            ExpandCollapsePattern? exp = null;
+            bool expandedByUs = false;
+            if (comboEl.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out object? expObj) && expObj is ExpandCollapsePattern ep)
+            {
+                exp = ep;
+                if (ep.Current.ExpandCollapseState != ExpandCollapseState.Expanded)
+                {
+                    ep.Expand();
+                    expandedByUs = true;
+                    Thread.Sleep(110);
+                }
+            }
+
+            try
+            {
+                var listItems = comboEl.FindAll(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem));
+                foreach (AutomationElement li in listItems)
+                {
+                    try
+                    {
+                        string text = ExtractDisplayName(li).Trim();
+                        if (!string.IsNullOrWhiteSpace(text))
+                            items.Add(text);
+                    }
+                    catch { }
+                }
+            }
+            finally
+            {
+                if (expandedByUs && exp is not null)
+                {
+                    try { exp.Collapse(); } catch { }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            DebugLogger.Debug($"ReadComboBoxItems lỗi: {ex.Message}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(selectedText) && !items.Contains(selectedText, StringComparer.OrdinalIgnoreCase))
+            items.Insert(0, selectedText);
+
+        return items;
+    }
+
+    private static bool SelectComboBoxItemByText(AutomationElement comboEl, string targetText)
+    {
+        string targetNorm = ProcessWindowScanner.NormalizeControlText(targetText);
+        if (string.IsNullOrWhiteSpace(targetNorm))
+            return false;
+
+        try
+        {
+            ExpandCollapsePattern? exp = null;
+            bool expandedByUs = false;
+            if (comboEl.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out object? expObj) && expObj is ExpandCollapsePattern ep)
+            {
+                exp = ep;
+                if (ep.Current.ExpandCollapseState != ExpandCollapseState.Expanded)
+                {
+                    ep.Expand();
+                    expandedByUs = true;
+                    Thread.Sleep(110);
+                }
+            }
+
+            try
+            {
+                var listItems = comboEl.FindAll(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem));
+
+                AutomationElement? exact = null;
+                AutomationElement? contains = null;
+
+                foreach (AutomationElement li in listItems)
+                {
+                    try
+                    {
+                        string text = ExtractDisplayName(li).Trim();
+                        string norm = ProcessWindowScanner.NormalizeControlText(text);
+
+                        if (string.Equals(text, targetText.Trim(), StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(norm, targetNorm, StringComparison.OrdinalIgnoreCase))
+                        {
+                            exact = li;
+                            break;
+                        }
+
+                        if (contains is null && targetNorm.Length >= 4
+                            && (norm.Contains(targetNorm, StringComparison.OrdinalIgnoreCase)
+                                || targetNorm.Contains(norm, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            contains = li;
+                        }
+                    }
+                    catch { }
+                }
+
+                var chosen = exact ?? contains;
+                if (chosen is not null && chosen.TryGetCurrentPattern(SelectionItemPattern.Pattern, out object? selObj) && selObj is SelectionItemPattern sip)
+                {
+                    sip.Select();
+                    Thread.Sleep(50);
+                    return true;
+                }
+            }
+            finally
+            {
+                if (expandedByUs && exp is not null)
+                {
+                    try { exp.Collapse(); } catch { }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            DebugLogger.Debug($"SelectComboBoxItemByText('{targetText}') lỗi: {ex.Message}");
+        }
+
+        return false;
+    }
+
+    private static AutomationElement? FindRadioByContains(AutomationElement root, string keyword)
+    {
+        try
+        {
+            var found = root.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.RadioButton));
+            foreach (AutomationElement rb in found)
+            {
+                try
+                {
+                    string norm = ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(rb));
+                    if (norm.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                        return rb;
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static bool IsRadioSelected(AutomationElement? rb)
+    {
+        if (rb is null) return false;
+        try
+        {
+            if (rb.TryGetCurrentPattern(SelectionItemPattern.Pattern, out object? obj) && obj is SelectionItemPattern sp)
+                return sp.Current.IsSelected;
+        }
+        catch { }
+        return false;
+    }
+
+    private static AutomationElement? FindSingleSlotComboBox(AutomationElement root, AutomationElement? radioSingleSlot)
+    {
+        if (radioSingleSlot is null)
+            return null;
+
+        try
+        {
+            Rect r = radioSingleSlot.Current.BoundingRectangle;
+            if (r.IsEmpty) return null;
+
+            double midY = r.Top + r.Height / 2.0;
+            var found = root.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ComboBox));
+
+            foreach (AutomationElement cb in found)
+            {
+                try
+                {
+                    Rect cr = cb.Current.BoundingRectangle;
+                    if (!cr.IsEmpty && Math.Abs((cr.Top + cr.Height / 2.0) - midY) <= 18 && cr.Left >= r.Right - 8)
+                        return cb;
+                }
+                catch { }
+            }
+        }
+        catch { }
+
+        return null;
     }
 
     #endregion

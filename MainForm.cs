@@ -28,23 +28,31 @@ public sealed class MainForm : Form
     private List<WindowInfo> _allWindows = [];
     private List<WindowInfo> _filteredWindows = [];
     private List<string> _configBankFiles = [];
-    private List<string> _manualSwapConfigFiles = [];
     private List<RotationScheduleSlot> _rotationSlots = [];
     private readonly Queue<string> _debugLogLines = new();
     private bool _isBindingGrid;
+    private bool _isBatchLaunching;
     private bool _isControlling;
     private bool _isRotationArmed;
     private bool _isSwapExecuting;
+    private bool _antiBanIpEnabled;
+    private bool _isAntiBanExecuting;
+    private DateTime? _lastAntiBanTriggeredDate;
+    private bool _maintAnimPhase;
+    private bool _wasInMaintenanceWindow;
     private RotationScheduleSlot? _nextRotationSlot;
     private DateTime? _activeScheduleRunAt;
     private string _activeScheduleStepText = string.Empty;
     private readonly Dictionary<IntPtr, ControlOverlayForm> _overlays = [];
     private readonly System.Windows.Forms.Timer _overlayTimer = new() { Interval = 150 };
     private readonly System.Windows.Forms.Timer _scheduleTimer = new() { Interval = 1000 };
+    private readonly System.Windows.Forms.Timer _maintenanceTimer = new() { Interval = 500 };
 
-    // Header update controls
+    // Header update & Chống BAN IP controls
     private Button _btnCheckUpdate = null!;
     private Label _lblUpdateNotice = null!;
+    private Label _lblThursdayCountdown = null!;
+    private Button _btnAntiBanIp = null!;
 
     // Khu vực 1: Khởi chạy ứng dụng
     private TextBox _txtExePath = null!;
@@ -78,8 +86,6 @@ public sealed class MainForm : Form
     // Config Bank (.ini)
     private TextBox _txtConfigBankDir = null!;
     private Button _btnBrowseConfigBank = null!;
-    private Button _btnScanConfigBank = null!;
-    private Label _lblConfigBankCount = null!;
 
     // Các nút mô phỏng trọng tâm của Alla AI
     private Button _btnAllaLogAll = null!;
@@ -89,19 +95,14 @@ public sealed class MainForm : Form
     private Button _btnAllaLoadConfig = null!;
     private Button _btnAllaSpecial = null!;
     private Button _btnAllaAllMenu = null!;
+    private Button _btnAllaFlow = null!;
     private Button _btnAllaSettingAuto = null!;
+    private Button _btnAllaScriptTrain = null!;
     private Button _btnAllaQuickSaveF2 = null!;
     private Button _btnAllaShop = null!;
-    private Label _lblAllaHint = null!;
+    private ContextMenuStrip _flowContextMenu = null!;
 
-    // Khu vực 4: Tự động Thay Team theo lịch trình (Chế độ Luân phiên / Chế độ Thủ công)
-    private RadioButton _radModeRotation = null!;
-    private RadioButton _radModeManual = null!;
-    private Label _lblScheduleFlowSummary = null!;
-    private Panel _panelRotationMode = null!;
-    private Panel _panelManualMode = null!;
-
-    // Controls Chế độ Luân phiên
+    // Khu vực 3: Tự động Thay Team theo lịch trình (Chế độ Luân phiên)
     private ComboBox _cmbRotHour = null!;
     private ComboBox _cmbRotMinute = null!;
     private TextBox _txtRotConfigBankDir = null!;
@@ -112,15 +113,6 @@ public sealed class MainForm : Form
     private CheckBox _chkRotUseSpecial = null!;
     private NumericUpDown _numRotSpecialCount = null!;
     private ModernDataGridView _gridRotationSlots = null!;
-
-    // Controls Chế độ Thủ công
-    private TextBox _txtManualConfigBankDir = null!;
-    private Button _btnBrowseManualDir = null!;
-    private Button _btnScanManualDir = null!;
-    private Label _lblManualConfigCount = null!;
-    private Button _btnRunManualSwap = null!;
-    private CheckBox _chkManualUseSpecial = null!;
-    private NumericUpDown _numManualSpecialCount = null!;
 
     // Debug Tab
     private TextBox _txtDebugLog = null!;
@@ -149,8 +141,9 @@ public sealed class MainForm : Form
             DebugLogger.Info($"Khởi động Bot Manager {AppVersion} | OS={Environment.OSVersion} | Admin={IsRunningAsAdministrator()} | BaseDir={AppContext.BaseDirectory}");
             RefreshProcessGrid();
             TryLoadSavedConfigBankPath();
-            TryLoadSavedManualConfigBankPath();
             TryLoadSavedRotationSlots();
+            UpdateMaintenanceCountdownAndAlert();
+            _maintenanceTimer.Start();
             _ = CheckUpdateSilentlyOnStartupAsync();
             if (!TryLoadSavedExePath())
             {
@@ -164,6 +157,7 @@ public sealed class MainForm : Form
             _mirrorService.Dispose();
             _overlayTimer.Stop();
             _scheduleTimer.Stop();
+            _maintenanceTimer.Stop();
             ClearAllOverlays();
             _autoFindCts?.Cancel();
             _launchCts?.Cancel();
@@ -203,7 +197,7 @@ public sealed class MainForm : Form
         mainSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
         mainSplit.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-        // CỘT TRÁI (có cuộn lăn khi thu nhỏ): Khởi chạy + Quét tiến trình
+        // CỘT TRÁI (gộp chung Khởi chạy ứng dụng & Chọn tiến trình để tiết kiệm không gian)
         var leftScrollPanel = new Panel
         {
             Dock = DockStyle.Fill,
@@ -211,26 +205,11 @@ public sealed class MainForm : Form
             Margin = new Padding(0, 0, 8, 0)
         };
 
-        var leftLayout = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            MinimumSize = new Size(430, 560),
-            ColumnCount = 1,
-            RowCount = 2
-        };
-        leftLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        leftLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        leftLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var leftCard = BuildCombinedLaunchAndProcessSection();
+        leftCard.MinimumSize = new Size(420, 420);
+        leftScrollPanel.Controls.Add(leftCard);
 
-        var launchCard = BuildLaunchSection();
-        var processCard = BuildProcessScannerSection();
-        processCard.MinimumSize = new Size(430, 265);
-
-        leftLayout.Controls.Add(launchCard, 0, 0);
-        leftLayout.Controls.Add(processCard, 0, 1);
-        leftScrollPanel.Controls.Add(leftLayout);
-
-        // CỘT PHẢI (có cuộn lăn khi thu nhỏ): Điều khiển cửa sổ
+        // CỘT PHẢI (có cuộn lăn khi thu nhỏ): Điều khiển bot
         var rightScrollPanel = new Panel
         {
             Dock = DockStyle.Fill,
@@ -308,10 +287,38 @@ public sealed class MainForm : Form
             Padding = new Padding(8, 3, 8, 3)
         };
 
+        _lblThursdayCountdown = new Label
+        {
+            Text = "Bảo trì T5 (09:45): --",
+            AutoSize = true,
+            BackColor = Color.FromArgb(30, 58, 138),
+            ForeColor = Color.FromArgb(219, 234, 254),
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            Padding = new Padding(9, 4, 9, 4)
+        };
+
+        _btnAntiBanIp = new Button
+        {
+            Text = "🛡 Chống BAN IP",
+            AutoSize = true,
+            Height = 25,
+            BackColor = ThemeColors.PrimaryDark,
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Cursor = Cursors.Hand,
+            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
+            Padding = new Padding(9, 2, 9, 2),
+            UseVisualStyleBackColor = false
+        };
+        _btnAntiBanIp.FlatAppearance.BorderSize = 0;
+        _btnAntiBanIp.FlatAppearance.MouseOverBackColor = ThemeColors.Primary;
+
         header.Controls.Add(lblTitle);
         header.Controls.Add(lblVersion);
         header.Controls.Add(_btnCheckUpdate);
         header.Controls.Add(_lblUpdateNotice);
+        header.Controls.Add(_lblThursdayCountdown);
+        header.Controls.Add(_btnAntiBanIp);
 
         void LayoutHeaderItems()
         {
@@ -323,10 +330,21 @@ public sealed class MainForm : Form
             _btnCheckUpdate.Location = new Point(x, (header.Height - _btnCheckUpdate.Height) / 2);
             x += _btnCheckUpdate.Width + 8;
             _lblUpdateNotice.Location = new Point(x, (header.Height - _lblUpdateNotice.Height) / 2);
+
+            // Bên phải cùng hàng: [Bộ đếm đến 09:45 Thứ 5] [Nút Chống BAN IP]
+            int rightX = header.Width - 16;
+            rightX -= _btnAntiBanIp.Width;
+            _btnAntiBanIp.Location = new Point(rightX, (header.Height - _btnAntiBanIp.Height) / 2);
+
+            rightX -= 10 + _lblThursdayCountdown.Width;
+            _lblThursdayCountdown.Location = new Point(Math.Max(x + 8, rightX), (header.Height - _lblThursdayCountdown.Height) / 2);
         }
 
         header.Layout += (_, _) => LayoutHeaderItems();
+        header.Resize += (_, _) => LayoutHeaderItems();
         _lblUpdateNotice.TextChanged += (_, _) => LayoutHeaderItems();
+        _lblThursdayCountdown.TextChanged += (_, _) => LayoutHeaderItems();
+        _btnAntiBanIp.TextChanged += (_, _) => LayoutHeaderItems();
         return header;
     }
 
@@ -378,71 +396,10 @@ public sealed class MainForm : Form
             Padding = new Padding(12, 0, 12, 8)
         };
 
-        var card = new SectionCard("4. TỰ ĐỘNG THAY TEAM THEO LỊCH TRÌNH", ThemeColors.Primary)
+        var card = new SectionCard("3. TỰ ĐỘNG THAY TEAM THEO LỊCH TRÌNH", ThemeColors.Primary)
         {
             Dock = DockStyle.Top,
             AutoSize = true,
-            Margin = new Padding(0)
-        };
-
-        var outer = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            ColumnCount = 1,
-            RowCount = 3
-        };
-        outer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-
-        // Hàng chọn 1 trong 2 chế độ: Luân phiên | Thủ công
-        var modeRow = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 0, 0, 6)
-        };
-
-        _radModeRotation = new RadioButton
-        {
-            Text = "Chế độ Luân phiên (Hẹn giờ vòng lặp A → B → C → A)",
-            Checked = true,
-            AutoSize = true,
-            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-            ForeColor = ThemeColors.Primary,
-            Margin = new Padding(4, 4, 16, 2)
-        };
-
-        _radModeManual = new RadioButton
-        {
-            Text = "Chế độ Thủ công (Chạy ngay, không hẹn giờ)",
-            AutoSize = true,
-            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-            ForeColor = ThemeColors.TextPrimary,
-            Margin = new Padding(0, 4, 14, 2)
-        };
-
-        _lblScheduleFlowSummary = new Label
-        {
-            Text = $"Quy trình: 1. Dừng Train → Chờ 1p → 2. Dis All → 3. Tải Config Bank → 4. Log All ({DefaultLogAllDelaySec}s/app) [+ 5. Đặc biệt nếu mốc có chọn]",
-            AutoSize = true,
-            ForeColor = ThemeColors.TextSecondary,
-            Font = new Font("Segoe UI", 8.25f, FontStyle.Italic),
-            Margin = new Padding(0, 6, 0, 0)
-        };
-
-        modeRow.Controls.Add(MakeFieldLabel("Chế độ:"));
-        modeRow.Controls.Add(_radModeRotation);
-        modeRow.Controls.Add(_radModeManual);
-        modeRow.Controls.Add(_lblScheduleFlowSummary);
-        outer.Controls.Add(modeRow, 0, 0);
-
-        // === PANEL 1: CHẾ ĐỘ LUÂN PHIÊN ===
-        _panelRotationMode = new Panel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Margin = new Padding(0)
         };
 
@@ -620,235 +577,104 @@ public sealed class MainForm : Form
         rotLayout.Controls.Add(rotBar, 0, 0);
         rotLayout.Controls.Add(rotSpecialRow, 0, 1);
         rotLayout.Controls.Add(_gridRotationSlots, 0, 2);
-        _panelRotationMode.Controls.Add(rotLayout);
 
-        // === PANEL 2: CHẾ ĐỘ THỦ CÔNG ===
-        _panelManualMode = new Panel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Visible = false,
-            Margin = new Padding(0)
-        };
-
-        var manualLayout = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            ColumnCount = 1,
-            RowCount = 2,
-            Margin = new Padding(0)
-        };
-        manualLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-
-        var manualBar = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 34,
-            ColumnCount = 6,
-            Margin = new Padding(0, 2, 0, 4)
-        };
-        manualBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        manualBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        manualBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96));
-        manualBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 74));
-        manualBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        manualBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 210));
-
-        _txtManualConfigBankDir = new TextBox
-        {
-            Dock = DockStyle.Fill,
-            PlaceholderText = "Chọn hoặc kéo thả thư mục Config Bank cần nạp khi Thay Team thủ công...",
-            AllowDrop = true,
-            Margin = new Padding(4, 4, 6, 0)
-        };
-
-        _btnBrowseManualDir = ButtonStyler.CreateSecondary("Chọn thư mục", 29);
-        _btnBrowseManualDir.Dock = DockStyle.Fill;
-        _btnBrowseManualDir.Margin = new Padding(0, 1, 4, 1);
-
-        _btnScanManualDir = ButtonStyler.CreateSecondary("Quét .ini", 29);
-        _btnScanManualDir.Dock = DockStyle.Fill;
-        _btnScanManualDir.Margin = new Padding(0, 1, 6, 1);
-
-        _lblManualConfigCount = new Label
-        {
-            Text = "0 file .ini",
-            AutoSize = true,
-            BackColor = Color.FromArgb(226, 232, 240),
-            ForeColor = ThemeColors.TextPrimary,
-            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-            Padding = new Padding(8, 6, 8, 6),
-            Margin = new Padding(0, 2, 8, 0)
-        };
-
-        _btnRunManualSwap = ButtonStyler.CreateSuccess("▶ Tiến hành ngay (4 bước)", 30);
-        _btnRunManualSwap.Dock = DockStyle.Fill;
-        _btnRunManualSwap.Margin = new Padding(0, 1, 0, 1);
-
-        manualBar.Controls.Add(MakeFieldLabel("Config Bank mới:"), 0, 0);
-        manualBar.Controls.Add(_txtManualConfigBankDir, 1, 0);
-        manualBar.Controls.Add(_btnBrowseManualDir, 2, 0);
-        manualBar.Controls.Add(_btnScanManualDir, 3, 0);
-        manualBar.Controls.Add(_lblManualConfigCount, 4, 0);
-        manualBar.Controls.Add(_btnRunManualSwap, 5, 0);
-
-        var manualSpecialRow = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            WrapContents = true,
-            Margin = new Padding(0, 0, 0, 2)
-        };
-
-        _chkManualUseSpecial = new CheckBox
-        {
-            Text = "Có bấm 'Đặc biệt' sau khi Log All",
-            Checked = false,
-            AutoSize = true,
-            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-            ForeColor = Color.FromArgb(146, 64, 14),
-            Margin = new Padding(0, 4, 6, 0)
-        };
-
-        _numManualSpecialCount = new NumericUpDown
-        {
-            Minimum = 1,
-            Maximum = 100,
-            Value = 3,
-            Width = 54,
-            Enabled = false,
-            Margin = new Padding(0, 1, 10, 0)
-        };
-
-        manualSpecialRow.Controls.Add(_chkManualUseSpecial);
-        manualSpecialRow.Controls.Add(MakeFieldLabel("SL tiến trình:"));
-        manualSpecialRow.Controls.Add(_numManualSpecialCount);
-
-        manualLayout.Controls.Add(manualBar, 0, 0);
-        manualLayout.Controls.Add(manualSpecialRow, 0, 1);
-        _panelManualMode.Controls.Add(manualLayout);
-
-        outer.Controls.Add(_panelRotationMode, 0, 1);
-        outer.Controls.Add(_panelManualMode, 0, 2);
-
-        card.Body.Controls.Add(outer);
+        card.Body.Controls.Add(rotLayout);
         wrapper.Controls.Add(card);
         return wrapper;
     }
 
-    private SectionCard BuildLaunchSection()
+    private SectionCard BuildCombinedLaunchAndProcessSection()
     {
-        var card = new SectionCard("1. KHỞI CHẠY ỨNG DỤNG", ThemeColors.Primary)
+        var card = new SectionCard("1. KHỞI CHẠY & CHỌN TIẾN TRÌNH ĐIỀU KHIỂN", ThemeColors.Primary, fillBody: true)
         {
-            Dock = DockStyle.Top,
-            AutoSize = true
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0)
         };
 
-        var layout = new TableLayoutPanel
+        // PHẦN TRÊN: Khởi chạy ứng dụng gọn nhẹ
+        var launchLayout = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
             ColumnCount = 1,
-            RowCount = 6
+            RowCount = 4,
+            Margin = new Padding(0)
         };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        launchLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
-        layout.Controls.Add(new Label
-        {
-            Text = "Đường dẫn file thực thi (.exe):",
-            AutoSize = true,
-            ForeColor = ThemeColors.TextSecondary,
-            Margin = new Padding(0, 0, 0, 4)
-        }, 0, 0);
-
+        // Hàng 1: Đường dẫn file .exe
         var pathRow = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 32,
-            ColumnCount = 3,
-            Margin = new Padding(0, 0, 0, 8)
+            Height = 28,
+            ColumnCount = 4,
+            Margin = new Padding(0, 0, 0, 5)
         };
+        pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76));
-        pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76));
+        pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 68));
+        pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 66));
 
         _txtExePath = new TextBox
         {
             Dock = DockStyle.Fill,
-            PlaceholderText = "Chọn, kéo thả hoặc nhập đường dẫn file cần thực thi...",
+            PlaceholderText = "Chọn hoặc kéo thả file .exe...",
             AllowDrop = true,
-            Margin = new Padding(0, 3, 6, 0)
+            Margin = new Padding(4, 2, 5, 0)
         };
-        _btnBrowseExe = ButtonStyler.CreateSecondary("Chọn...", 28);
+        _btnBrowseExe = ButtonStyler.CreateSecondary("Chọn...", 25);
+        _btnBrowseExe.Font = new Font("Segoe UI", 8.25f, FontStyle.Bold);
         _btnBrowseExe.Dock = DockStyle.Fill;
         _btnBrowseExe.Margin = new Padding(0, 1, 4, 1);
 
-        _btnAutoFindExe = ButtonStyler.CreateSecondary("Tìm lại", 28);
+        _btnAutoFindExe = ButtonStyler.CreateSecondary("Tìm lại", 25);
+        _btnAutoFindExe.Font = new Font("Segoe UI", 8.25f, FontStyle.Bold);
         _btnAutoFindExe.Dock = DockStyle.Fill;
         _btnAutoFindExe.Margin = new Padding(0, 1, 0, 1);
 
-        pathRow.Controls.Add(_txtExePath, 0, 0);
-        pathRow.Controls.Add(_btnBrowseExe, 1, 0);
-        pathRow.Controls.Add(_btnAutoFindExe, 2, 0);
-        layout.Controls.Add(pathRow, 0, 1);
+        pathRow.Controls.Add(MakeFieldLabel("File .exe:"), 0, 0);
+        pathRow.Controls.Add(_txtExePath, 1, 0);
+        pathRow.Controls.Add(_btnBrowseExe, 2, 0);
+        pathRow.Controls.Add(_btnAutoFindExe, 3, 0);
+        launchLayout.Controls.Add(pathRow, 0, 0);
 
-        var spinRow = new TableLayoutPanel
+        // Hàng 2: Số lượng | Độ trễ | Nút nhỏ Bắt đầu mở | Nút nhỏ Dừng (tắt hàng loạt)
+        var launchCtrlRow = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 32,
-            ColumnCount = 4,
-            Margin = new Padding(0, 0, 0, 8)
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = true,
+            Margin = new Padding(0, 0, 0, 4)
         };
-        spinRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        spinRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        spinRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        spinRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
 
-        _numLaunchCount = CreateNumeric(1, 100, 10);
-        _numLaunchDelay = CreateNumeric(0, 120, 5);
+        _numLaunchCount = CreateNumeric(1, 100, 10, 52);
+        _numLaunchDelay = CreateNumeric(0, 120, 5, 48);
 
-        spinRow.Controls.Add(MakeFieldLabel("Số lượng:"), 0, 0);
-        spinRow.Controls.Add(_numLaunchCount, 1, 0);
-        spinRow.Controls.Add(MakeFieldLabel("Độ trễ (giây):"), 2, 0);
-        spinRow.Controls.Add(_numLaunchDelay, 3, 0);
-        layout.Controls.Add(spinRow, 0, 2);
+        _btnStartLaunch = MakeCompactControlButton("▶ Bắt đầu mở", ThemeColors.Primary, Color.White, ThemeColors.PrimaryHover);
+        _btnStopLaunch = MakeCompactControlButton("⏹ Dừng", ThemeColors.Danger, Color.White, Color.FromArgb(185, 28, 28));
+        _btnStopLaunch.Margin = new Padding(2, 1, 0, 2);
 
-        var btnRow = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 36,
-            ColumnCount = 2,
-            Margin = new Padding(0, 0, 0, 6)
-        };
-        btnRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
-        btnRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
+        launchCtrlRow.Controls.Add(MakeFieldLabel("SL:"));
+        launchCtrlRow.Controls.Add(_numLaunchCount);
+        launchCtrlRow.Controls.Add(MakeFieldLabel("Trễ (s):"));
+        launchCtrlRow.Controls.Add(_numLaunchDelay);
+        launchCtrlRow.Controls.Add(_btnStartLaunch);
+        launchCtrlRow.Controls.Add(_btnStopLaunch);
+        launchLayout.Controls.Add(launchCtrlRow, 0, 1);
 
-        _btnStartLaunch = ButtonStyler.CreatePrimary("▶ Bắt đầu mở", 34);
-        _btnStartLaunch.Dock = DockStyle.Fill;
-        _btnStartLaunch.Margin = new Padding(0, 0, 5, 0);
-
-        _btnStopLaunch = ButtonStyler.CreateWarning("⏹ Dừng", 34);
-        _btnStopLaunch.Dock = DockStyle.Fill;
-        _btnStopLaunch.Margin = new Padding(5, 0, 0, 0);
-        _btnStopLaunch.Enabled = false;
-
-        btnRow.Controls.Add(_btnStartLaunch, 0, 0);
-        btnRow.Controls.Add(_btnStopLaunch, 1, 0);
-        layout.Controls.Add(btnRow, 0, 3);
-
+        // Hàng 3: Thanh tiến độ mỏng
         _launchProgress = new ProgressBar
         {
             Dock = DockStyle.Top,
-            Height = 8,
+            Height = 6,
             Style = ProgressBarStyle.Continuous,
             Value = 0,
-            Margin = new Padding(0, 2, 0, 6)
+            Margin = new Padding(0, 0, 0, 5)
         };
-        layout.Controls.Add(_launchProgress, 0, 4);
+        launchLayout.Controls.Add(_launchProgress, 0, 2);
 
-        // Hàng 5: Kích cỡ & Xếp chồng cửa sổ (gộp gọn vào Khu vực 1)
+        // Hàng 4: Kích cỡ & Xếp chồng cửa sổ
         var sizeRow = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
@@ -856,13 +682,13 @@ public sealed class MainForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             WrapContents = true,
             Padding = new Padding(0),
-            Margin = new Padding(0, 2, 0, 0)
+            Margin = new Padding(0, 0, 0, 2)
         };
 
         _cmbWindowSizePreset = new ComboBox
         {
             DropDownStyle = ComboBoxStyle.DropDownList,
-            Width = 128,
+            Width = 120,
             Margin = new Padding(0, 2, 6, 0)
         };
         _cmbWindowSizePreset.Items.AddRange(
@@ -876,8 +702,8 @@ public sealed class MainForm : Form
         ]);
         _cmbWindowSizePreset.SelectedIndex = 0;
 
-        _numCustomW = CreateNumeric(200, 7680, 1800, 58);
-        _numCustomH = CreateNumeric(150, 4320, 800, 58);
+        _numCustomW = CreateNumeric(200, 7680, 1800, 56);
+        _numCustomH = CreateNumeric(150, 4320, 800, 56);
         _lblCustomSizeX = MakeFieldLabel("×");
         _numCustomW.Visible = false;
         _numCustomH.Visible = false;
@@ -893,55 +719,29 @@ public sealed class MainForm : Form
         sizeRow.Controls.Add(_numCustomH);
         sizeRow.Controls.Add(_btnApplyWindowSize);
         sizeRow.Controls.Add(_btnArrangeCascade);
-        layout.Controls.Add(sizeRow, 0, 5);
+        launchLayout.Controls.Add(sizeRow, 0, 3);
 
-        card.Body.Controls.Add(layout);
-        return card;
-    }
-
-    private SectionCard BuildProcessScannerSection()
-    {
-        var card = new SectionCard("2. CHỌN TIẾN TRÌNH ĐỂ ĐIỀU KHIỂN", ThemeColors.Primary, fillBody: true)
-        {
-            Dock = DockStyle.Fill,
-            Margin = new Padding(0)
-        };
-
+        // PHẦN DƯỚI: Thanh chọn tiến trình + Bảng danh sách cửa sổ
         var toolbar = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
             WrapContents = true,
-            Padding = new Padding(0, 0, 0, 6)
+            Padding = new Padding(0, 2, 0, 5)
         };
 
-        _btnScanProcesses = ButtonStyler.CreatePrimary("🔍 Quét lại", 29);
-        _btnScanProcesses.AutoSize = true;
-        _btnScanProcesses.Padding = new Padding(8, 0, 8, 0);
-        _btnScanProcesses.Margin = new Padding(0, 2, 6, 2);
-
-        _btnSelectAll = ButtonStyler.CreateSecondary("Chọn tất cả", 29);
-        _btnSelectAll.AutoSize = true;
-        _btnSelectAll.Padding = new Padding(8, 0, 8, 0);
-        _btnSelectAll.Margin = new Padding(0, 2, 6, 2);
-
-        _btnUnselectAll = ButtonStyler.CreateSecondary("Bỏ chọn tất cả", 29);
-        _btnUnselectAll.AutoSize = true;
-        _btnUnselectAll.Padding = new Padding(8, 0, 8, 0);
-        _btnUnselectAll.Margin = new Padding(0, 2, 6, 2);
-
-        _btnToggleControl = ButtonStyler.CreateSuccess("▶ Điều khiển", 29);
-        _btnToggleControl.AutoSize = true;
-        _btnToggleControl.Padding = new Padding(10, 0, 10, 0);
-        _btnToggleControl.Margin = new Padding(0, 2, 8, 2);
+        _btnScanProcesses = MakeCompactControlButton("🔍 Quét lại", ThemeColors.Primary, Color.White, ThemeColors.PrimaryHover);
+        _btnSelectAll = MakeCompactControlButton("Chọn tất cả", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary, ThemeColors.SecondaryBtnHover, hasBorder: true);
+        _btnUnselectAll = MakeCompactControlButton("Bỏ chọn", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary, ThemeColors.SecondaryBtnHover, hasBorder: true);
+        _btnToggleControl = MakeCompactControlButton("▶ Điều khiển", ThemeColors.Success, Color.White, ThemeColors.PrimaryHover);
 
         _chkOnlyAllaAi = new CheckBox
         {
             Text = "Chỉ hiện Alla AI",
             AutoSize = true,
-            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
             ForeColor = ThemeColors.TextPrimary,
-            Margin = new Padding(0, 7, 0, 2)
+            Margin = new Padding(4, 5, 0, 0)
         };
 
         toolbar.Controls.Add(_btnScanProcesses);
@@ -959,7 +759,7 @@ public sealed class MainForm : Form
         {
             Name = "ColSelect",
             HeaderText = "Chọn",
-            Width = 50,
+            Width = 48,
             Resizable = DataGridViewTriState.False,
             ReadOnly = false
         });
@@ -967,21 +767,21 @@ public sealed class MainForm : Form
         {
             Name = "ColProcess",
             HeaderText = "Tiến trình (.exe)",
-            Width = 125,
+            Width = 115,
             ReadOnly = true
         });
         _gridWindows.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "ColPid",
             HeaderText = "PID",
-            Width = 60,
+            Width = 56,
             ReadOnly = true
         });
         _gridWindows.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "ColStatus",
             HeaderText = "Trạng thái",
-            Width = 122,
+            Width = 112,
             ReadOnly = true
         });
         _gridWindows.Columns.Add(new DataGridViewTextBoxColumn
@@ -989,25 +789,27 @@ public sealed class MainForm : Form
             Name = "ColTitle",
             HeaderText = "Tiêu đề cửa sổ",
             AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
-            MinimumWidth = 120,
+            MinimumWidth = 110,
             ReadOnly = true
         });
         _gridWindows.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "ColGeometry",
             HeaderText = "Vị trí / Kích thước",
-            Width = 140,
+            Width = 130,
             ReadOnly = true
         });
 
         card.Body.Controls.Add(_gridWindows);
         card.Body.Controls.Add(toolbar);
+        card.Body.Controls.Add(MakeDivider());
+        card.Body.Controls.Add(launchLayout);
         return card;
     }
 
     private SectionCard BuildWindowControlSection()
     {
-        var card = new SectionCard("3. ĐIỀU KHIỂN BOT", ThemeColors.Primary, fillBody: true)
+        var card = new SectionCard("2. ĐIỀU KHIỂN BOT", ThemeColors.Primary, fillBody: true)
         {
             Dock = DockStyle.Fill,
             Margin = new Padding(0)
@@ -1032,24 +834,22 @@ public sealed class MainForm : Form
         topActionRow.Controls.Add(MakeFieldLabel("Log All (s):"));
         topActionRow.Controls.Add(_numLogAllDelaySec);
 
-        // VÙNG C: Thư mục Config Bank (.ini)
+        // VÙNG B: Thư mục Config Bank (gọn: chỉ giữ chọn thư mục)
         var configBankRow = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             Height = 28,
-            ColumnCount = 5,
+            ColumnCount = 3,
             Margin = new Padding(0, 0, 0, 2)
         };
         configBankRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         configBankRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         configBankRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 98));
-        configBankRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 68));
-        configBankRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
         _txtConfigBankDir = new TextBox
         {
             Dock = DockStyle.Fill,
-            PlaceholderText = "Chọn hoặc kéo thả thư mục Config Bank (.ini)...",
+            PlaceholderText = "Chọn hoặc kéo thả thư mục Config Bank...",
             AllowDrop = true,
             Margin = new Padding(4, 2, 5, 0)
         };
@@ -1057,35 +857,17 @@ public sealed class MainForm : Form
         _btnBrowseConfigBank = ButtonStyler.CreateSecondary("Chọn thư mục", 25);
         _btnBrowseConfigBank.Font = new Font("Segoe UI", 8.25f, FontStyle.Bold);
         _btnBrowseConfigBank.Dock = DockStyle.Fill;
-        _btnBrowseConfigBank.Margin = new Padding(0, 1, 4, 1);
-
-        _btnScanConfigBank = ButtonStyler.CreateSecondary("Quét .ini", 25);
-        _btnScanConfigBank.Font = new Font("Segoe UI", 8.25f, FontStyle.Bold);
-        _btnScanConfigBank.Dock = DockStyle.Fill;
-        _btnScanConfigBank.Margin = new Padding(0, 1, 5, 1);
-
-        _lblConfigBankCount = new Label
-        {
-            Text = "0 file .ini",
-            AutoSize = true,
-            BackColor = Color.FromArgb(226, 232, 240),
-            ForeColor = ThemeColors.TextPrimary,
-            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
-            Padding = new Padding(6, 4, 6, 4),
-            Margin = new Padding(0, 2, 0, 0)
-        };
+        _btnBrowseConfigBank.Margin = new Padding(0, 1, 0, 1);
 
         configBankRow.Controls.Add(MakeFieldLabel("Config Bank:"), 0, 0);
         configBankRow.Controls.Add(_txtConfigBankDir, 1, 0);
         configBankRow.Controls.Add(_btnBrowseConfigBank, 2, 0);
-        configBankRow.Controls.Add(_btnScanConfigBank, 3, 0);
-        configBankRow.Controls.Add(_lblConfigBankCount, 4, 0);
 
-        // VÙNG D: 2 Tab trọng tâm (Điều khiển Alla AI | Nhật ký Debug)
+        // VÙNG C: 2 Tab trọng tâm (Điều khiển Alla AI | Nhật ký Debug)
         var tabs = new TabControl
         {
             Dock = DockStyle.Top,
-            Height = 206,
+            Height = 166,
             Font = new Font("Segoe UI", 8.75f)
         };
 
@@ -1149,24 +931,24 @@ public sealed class MainForm : Form
             Dock = DockStyle.Top,
             AutoSize = true,
             ColumnCount = 1,
-            RowCount = 4
+            RowCount = 3
         };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
-        // Hàng 1: Log All | Dis All | Chạy Train | Dừng Train (gọn, vừa khít)
+        // Hàng 1: Log All | Dis All | Chạy Train | Dừng Train
         var mainButtonsGrid = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 34,
+            Height = 38,
             ColumnCount = 4,
             Margin = new Padding(0, 2, 0, 6)
         };
-        mainButtonsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
-        mainButtonsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
-        mainButtonsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
-        mainButtonsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+        mainButtonsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28));
+        mainButtonsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24));
+        mainButtonsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24));
+        mainButtonsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24));
 
-        _btnAllaLogAll = MakeCoreAllaButton($"Log All ({DefaultLogAllDelaySec}s)", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
+        _btnAllaLogAll = MakeCoreAllaButton("Log All", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
         _btnAllaDisAll = MakeCoreAllaButton("Dis All", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
         _btnAllaStartTrain = MakeCoreAllaButton("Chạy Train", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
         _btnAllaStopTrain = MakeCoreAllaButton("Dừng Train", Color.FromArgb(254, 242, 242), ThemeColors.Danger);
@@ -1182,30 +964,40 @@ public sealed class MainForm : Form
         mainButtonsGrid.Controls.Add(_btnAllaStopTrain, 3, 0);
         panel.Controls.Add(mainButtonsGrid, 0, 0);
 
-        // Hàng 2: Nút Tải (Nạp Config Bank tuần tự) | Nút Đặc biệt (15 Acc + Nhận quà & Vận tiêu + PBĐ 2x)
+        // Hàng 2: Tải Config Bank | Đặc biệt | Lưu Nhanh (F2) | Shop
         var secondRowGrid = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 34,
-            ColumnCount = 2,
+            Height = 33,
+            ColumnCount = 4,
             Margin = new Padding(0, 0, 0, 6)
         };
-        secondRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56));
-        secondRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
+        secondRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34));
+        secondRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24));
+        secondRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 23));
+        secondRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 19));
 
-        _btnAllaLoadConfig = ButtonStyler.CreatePrimary("📂 Tải — Nạp Config Bank tuần tự", 32);
+        _btnAllaLoadConfig = ButtonStyler.CreatePrimary("📂 Tải Config Bank", 31);
         _btnAllaLoadConfig.Dock = DockStyle.Fill;
         _btnAllaLoadConfig.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
         _btnAllaLoadConfig.Margin = new Padding(0, 0, 4, 0);
 
-        _btnAllaSpecial = MakeCoreAllaButton("⭐ Đặc biệt (15 Acc + PBĐ)", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
-        _btnAllaSpecial.Margin = new Padding(2, 0, 0, 0);
+        _btnAllaSpecial = MakeCoreAllaButton("⭐ Đặc biệt", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
+        _btnAllaSpecial.Margin = new Padding(2, 0, 4, 0);
+
+        _btnAllaQuickSaveF2 = MakeCoreAllaButton("💾 Lưu (F2)", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
+        _btnAllaQuickSaveF2.Margin = new Padding(2, 0, 4, 0);
+
+        _btnAllaShop = MakeCoreAllaButton("🛒 Shop", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
+        _btnAllaShop.Margin = new Padding(2, 0, 0, 0);
 
         secondRowGrid.Controls.Add(_btnAllaLoadConfig, 0, 0);
         secondRowGrid.Controls.Add(_btnAllaSpecial, 1, 0);
+        secondRowGrid.Controls.Add(_btnAllaQuickSaveF2, 2, 0);
+        secondRowGrid.Controls.Add(_btnAllaShop, 3, 0);
         panel.Controls.Add(secondRowGrid, 0, 1);
 
-        // Hàng 3: Nút Tất cả | Nút Setting Tự Động | Nút Lưu Nhanh (F2) | Nút Shop
+        // Hàng 3: Tất cả | Flow ▾ | Setting Tự Động | Script Train
         var thirdRowGrid = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
@@ -1213,40 +1005,30 @@ public sealed class MainForm : Form
             ColumnCount = 4,
             Margin = new Padding(0, 0, 0, 6)
         };
-        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 22));
-        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32));
-        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 27));
-        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 19));
+        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20));
+        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20));
+        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 31));
+        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 29));
 
         _btnAllaAllMenu = MakeCoreAllaButton("📋 Tất cả", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
         _btnAllaAllMenu.Margin = new Padding(0, 0, 4, 0);
 
+        _btnAllaFlow = MakeCoreAllaButton("⚡ Flow ▾", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
+        _btnAllaFlow.Margin = new Padding(2, 0, 4, 0);
+
         _btnAllaSettingAuto = MakeCoreAllaButton("⚙ Setting Tự Động", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
         _btnAllaSettingAuto.Margin = new Padding(2, 0, 4, 0);
 
-        _btnAllaQuickSaveF2 = MakeCoreAllaButton("💾 Lưu Nhanh (F2)", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
-        _btnAllaQuickSaveF2.Margin = new Padding(2, 0, 4, 0);
+        _btnAllaScriptTrain = MakeCoreAllaButton("📜 Script Train", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
+        _btnAllaScriptTrain.Margin = new Padding(2, 0, 0, 0);
 
-        _btnAllaShop = MakeCoreAllaButton("🛒 Shop", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
-        _btnAllaShop.Margin = new Padding(2, 0, 0, 0);
+        BuildFlowContextMenu();
 
         thirdRowGrid.Controls.Add(_btnAllaAllMenu, 0, 0);
-        thirdRowGrid.Controls.Add(_btnAllaSettingAuto, 1, 0);
-        thirdRowGrid.Controls.Add(_btnAllaQuickSaveF2, 2, 0);
-        thirdRowGrid.Controls.Add(_btnAllaShop, 3, 0);
+        thirdRowGrid.Controls.Add(_btnAllaFlow, 1, 0);
+        thirdRowGrid.Controls.Add(_btnAllaSettingAuto, 2, 0);
+        thirdRowGrid.Controls.Add(_btnAllaScriptTrain, 3, 0);
         panel.Controls.Add(thirdRowGrid, 0, 2);
-
-        // Ghi chú ngắn gọn
-        _lblAllaHint = new Label
-        {
-            Text = $"• 'Log All' {DefaultLogAllDelaySec}s/app | 'Đặc biệt': 5s→5s→60s | 'Setting Tự Động': Click=Xanh, Shift+Click=Đỏ, xong tự bấm F2 | 'Shop': tự mua Vé Dị Giới.",
-            AutoSize = true,
-            MaximumSize = new Size(560, 0),
-            ForeColor = ThemeColors.TextSecondary,
-            Font = new Font("Segoe UI", 8f, FontStyle.Italic),
-            Margin = new Padding(0)
-        };
-        panel.Controls.Add(_lblAllaHint, 0, 3);
 
         page.Controls.Add(panel);
         return page;
@@ -1373,6 +1155,8 @@ public sealed class MainForm : Form
     {
         _btnBrowseExe.Click += (_, _) => BrowseExe();
         _btnCheckUpdate.Click += async (_, _) => await CheckAndApplyUpdateAsync();
+        _btnAntiBanIp.Click += async (_, _) => await ToggleAntiBanIpAsync();
+        _maintenanceTimer.Tick += async (_, _) => await OnMaintenanceTimerTickAsync();
         _btnAutoFindExe.Click += async (_, _) => await StartAutoFindExeAsync(overwriteExisting: true);
         _txtExePath.DragEnter += (_, e) =>
         {
@@ -1388,8 +1172,6 @@ public sealed class MainForm : Form
         };
         _btnStartLaunch.Click += async (_, _) => await StartBatchLaunchAsync();
         _btnStopLaunch.Click += (_, _) => StopBatchLaunch();
-
-        _numLogAllDelaySec.ValueChanged += (_, _) => UpdateLogAllDelayDisplays();
 
         _cmbWindowSizePreset.SelectedIndexChanged += (_, _) =>
         {
@@ -1432,12 +1214,13 @@ public sealed class MainForm : Form
         _btnAllaLoadConfig.Click += async (_, _) => await ExecuteConfigBankLoadAsync();
         _btnAllaSpecial.Click += async (_, _) => await ExecuteSpecialSequenceAsync();
         _btnAllaAllMenu.Click += async (_, _) => await ToggleAllMenuMirrorAsync();
+        _btnAllaFlow.Click += (_, _) => ShowFlowDropdownMenu();
         _btnAllaSettingAuto.Click += async (_, _) => await ToggleSettingAutoMirrorAsync();
+        _btnAllaScriptTrain.Click += (_, _) => OpenScriptTrainSyncDialog();
         _btnAllaQuickSaveF2.Click += async (_, _) => await ExecuteQuickSaveF2Async();
         _btnAllaShop.Click += async (_, _) => await ExecuteShopAutoTicketAsync();
 
         _btnBrowseConfigBank.Click += (_, _) => BrowseConfigBankFolder();
-        _btnScanConfigBank.Click += (_, _) => RefreshConfigBankFiles(logDetails: true);
         _txtConfigBankDir.DragEnter += (_, e) =>
         {
             if (e.Data?.GetDataPresent(DataFormats.FileDrop) == true)
@@ -1456,12 +1239,8 @@ public sealed class MainForm : Form
             }
         };
 
-        // Khu vực 4: Chuyển đổi chế độ Luân phiên / Thủ công + tùy chọn Đặc biệt riêng cho từng chế độ
-        _radModeRotation.CheckedChanged += (_, _) => OnScheduleModeChanged();
-        _radModeManual.CheckedChanged += (_, _) => OnScheduleModeChanged();
+        // Khu vực 3: Tự động Thay Team theo lịch trình (Chế độ Luân phiên)
         _chkRotUseSpecial.CheckedChanged += (_, _) => _numRotSpecialCount.Enabled = _chkRotUseSpecial.Checked;
-        _chkManualUseSpecial.CheckedChanged += (_, _) => OnManualSpecialOptionChanged();
-        _numManualSpecialCount.ValueChanged += (_, _) => OnManualSpecialOptionChanged();
 
         _btnBrowseRotDir.Click += (_, _) => BrowseRotationConfigBankFolder();
         _btnAddRotSlot.Click += (_, _) => AddRotationSlot();
@@ -1480,25 +1259,6 @@ public sealed class MainForm : Form
                 string? dir = Directory.Exists(dropped) ? dropped : Path.GetDirectoryName(dropped);
                 if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
                     _txtRotConfigBankDir.Text = Path.GetFullPath(dir);
-            }
-        };
-
-        _btnBrowseManualDir.Click += (_, _) => BrowseManualConfigBankFolder();
-        _btnScanManualDir.Click += (_, _) => RefreshManualConfigBankFiles(logDetails: true);
-        _btnRunManualSwap.Click += async (_, _) => await ToggleOrRunManualSwapAsync();
-        _txtManualConfigBankDir.DragEnter += (_, e) =>
-        {
-            if (e.Data?.GetDataPresent(DataFormats.FileDrop) == true)
-                e.Effect = DragDropEffects.Copy;
-        };
-        _txtManualConfigBankDir.DragDrop += (_, e) =>
-        {
-            if (e.Data?.GetData(DataFormats.FileDrop) is string[] paths && paths.Length > 0)
-            {
-                string dropped = paths[0];
-                string? dir = Directory.Exists(dropped) ? dropped : Path.GetDirectoryName(dropped);
-                if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
-                    SetManualConfigBankFolder(dir);
             }
         };
 
@@ -1580,13 +1340,222 @@ public sealed class MainForm : Form
             res.Failed > 0 ? ThemeColors.Warning : ThemeColors.Primary);
     }
 
-    private void UpdateLogAllDelayDisplays()
+    #region Bộ đếm Bảo trì Thứ 5 (09:45), Chống BAN IP & Cảnh báo Log All (09:46–12:00)
+
+    private static DateTime ComputeNextThursday0945(DateTime now)
     {
-        int sec = CurrentLogAllDelaySec;
-        _btnAllaLogAll.Text = $"Log All ({sec}s)";
-        _lblAllaHint.Text = $"• 'Log All' {sec}s/app | 'Đặc biệt': 5s→5s→60s | 'Setting Tự Động': Click=Xanh, Shift+Click=Đỏ, xong tự bấm F2 | 'Shop': tự mua Vé Dị Giới.";
-        _lblScheduleFlowSummary.Text = $"Quy trình: 1. Dừng Train → Chờ 1p → 2. Dis All → 3. Tải Config Bank → 4. Log All ({sec}s/app) [+ 5. Đặc biệt nếu mốc có chọn]";
+        int daysUntilThu = ((int)DayOfWeek.Thursday - (int)now.DayOfWeek + 7) % 7;
+        var candidate = now.Date.AddDays(daysUntilThu).AddHours(9).AddMinutes(45);
+        if (candidate <= now)
+            candidate = candidate.AddDays(7);
+        return candidate;
     }
+
+    private static bool IsVtcMaintenanceDangerWindow(DateTime now)
+    {
+        return now.DayOfWeek == DayOfWeek.Thursday
+            && now.TimeOfDay >= new TimeSpan(9, 46, 0)
+            && now.TimeOfDay <= new TimeSpan(12, 0, 0);
+    }
+
+    private async Task OnMaintenanceTimerTickAsync()
+    {
+        if (IsDisposed)
+            return;
+
+        UpdateMaintenanceCountdownAndAlert();
+
+        // Nếu đang bật Chống BAN IP -> đúng 09:45 sáng Thứ 5 tự động chọn toàn bộ Alla AI & cưỡng chế Dis All
+        DateTime now = DateTime.Now;
+        if (_antiBanIpEnabled
+            && !_isAntiBanExecuting
+            && now.DayOfWeek == DayOfWeek.Thursday
+            && now.TimeOfDay >= new TimeSpan(9, 45, 0)
+            && now.TimeOfDay <= new TimeSpan(12, 0, 0)
+            && _lastAntiBanTriggeredDate?.Date != now.Date)
+        {
+            _lastAntiBanTriggeredDate = now.Date;
+            await ExecuteAntiBanForceDisAllAsync("Tự động kích hoạt bảo trì 09:45 Thứ 5");
+        }
+    }
+
+    private void UpdateMaintenanceCountdownAndAlert()
+    {
+        DateTime now = DateTime.Now;
+        bool inDangerWindow = IsVtcMaintenanceDangerWindow(now);
+
+        if (inDangerWindow)
+        {
+            _lblThursdayCountdown.Text = "⚠ VTC đang bảo trì (09:46–12:00)";
+            _lblThursdayCountdown.BackColor = Color.FromArgb(185, 28, 28);
+            _lblThursdayCountdown.ForeColor = Color.White;
+
+            // Animation nhấp nháy cảnh báo cho nút Log All từ 09:46 đến 12:00 sáng Thứ 5
+            _maintAnimPhase = !_maintAnimPhase;
+            _btnAllaLogAll.Text = "Log All\nNguy hiểm, VTC đang bảo trì";
+            _btnAllaLogAll.Font = new Font("Segoe UI", 7.1f, FontStyle.Bold);
+            if (_maintAnimPhase)
+            {
+                _btnAllaLogAll.BackColor = Color.FromArgb(220, 38, 38);
+                _btnAllaLogAll.ForeColor = Color.White;
+                _btnAllaLogAll.FlatAppearance.BorderColor = Color.FromArgb(153, 27, 27);
+            }
+            else
+            {
+                _btnAllaLogAll.BackColor = Color.FromArgb(254, 226, 226);
+                _btnAllaLogAll.ForeColor = Color.FromArgb(185, 28, 28);
+                _btnAllaLogAll.FlatAppearance.BorderColor = Color.FromArgb(220, 38, 38);
+            }
+            _wasInMaintenanceWindow = true;
+        }
+        else
+        {
+            DateTime nextThu = ComputeNextThursday0945(now);
+            TimeSpan rem = nextThu - now;
+            string countdownText = rem.Days > 0
+                ? $"Bảo trì T5 (09:45): {rem.Days}n {rem.Hours:00}g {rem.Minutes:00}p {rem.Seconds:00}s"
+                : $"Bảo trì T5 (09:45): {rem.Hours:00}g {rem.Minutes:00}p {rem.Seconds:00}s";
+
+            _lblThursdayCountdown.Text = countdownText;
+            _lblThursdayCountdown.BackColor = Color.FromArgb(30, 58, 138);
+            _lblThursdayCountdown.ForeColor = Color.FromArgb(219, 234, 254);
+
+            if (_wasInMaintenanceWindow)
+            {
+                _wasInMaintenanceWindow = false;
+                _btnAllaLogAll.Text = "Log All";
+                _btnAllaLogAll.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+                _btnAllaLogAll.BackColor = ThemeColors.SecondaryBtnBg;
+                _btnAllaLogAll.ForeColor = ThemeColors.TextPrimary;
+                _btnAllaLogAll.FlatAppearance.BorderColor = ThemeColors.Border;
+            }
+        }
+    }
+
+    private async Task ToggleAntiBanIpAsync()
+    {
+        if (_antiBanIpEnabled)
+        {
+            _antiBanIpEnabled = false;
+            _btnAntiBanIp.Text = "🛡 Chống BAN IP";
+            _btnAntiBanIp.BackColor = ThemeColors.PrimaryDark;
+            _btnAntiBanIp.FlatAppearance.MouseOverBackColor = ThemeColors.Primary;
+            DebugLogger.Info("[Chống BAN IP] Đã tắt chế độ Chống BAN IP.");
+            SetStatus("Đã tắt chế độ Chống BAN IP.", ThemeColors.Warning);
+            return;
+        }
+
+        _antiBanIpEnabled = true;
+        _btnAntiBanIp.Text = "🛡 Chống BAN IP: BẬT";
+        _btnAntiBanIp.BackColor = Color.FromArgb(185, 28, 28);
+        _btnAntiBanIp.FlatAppearance.MouseOverBackColor = Color.FromArgb(153, 27, 27);
+
+        await ExecuteAntiBanForceDisAllAsync("Kích hoạt nút Chống BAN IP");
+    }
+
+    private async Task ExecuteAntiBanForceDisAllAsync(string triggerSource)
+    {
+        if (_isAntiBanExecuting)
+            return;
+
+        _isAntiBanExecuting = true;
+        try
+        {
+            DebugLogger.Warn($"=== [CHỐNG BAN IP] Kích hoạt ({triggerSource}) -> Quét & chọn toàn bộ Alla AI, cưỡng chế Dis All ===");
+
+            // 1. Quét lại và đảm bảo TẤT CẢ các tiến trình Alla AI đều được chọn + đưa vào chế độ Điều khiển
+            RefreshProcessGrid();
+            var allaWindows = _allWindows.Where(IsAllaAiWindow).ToList();
+            if (allaWindows.Count == 0)
+            {
+                SetStatus("[Chống BAN IP] Đã bật — hiện không tìm thấy tiến trình Alla AI nào đang mở.", ThemeColors.Warning);
+                return;
+            }
+
+            int autoSelectedCount = 0;
+            foreach (var win in allaWindows)
+            {
+                if (!win.IsSelected)
+                {
+                    win.IsSelected = true;
+                    autoSelectedCount++;
+                }
+                win.IsControlled = true;
+            }
+
+            if (!_isControlling)
+            {
+                _isControlling = true;
+                _btnToggleControl.Text = "⏹ Dừng điều khiển";
+                _btnToggleControl.BackColor = ThemeColors.Danger;
+                _btnToggleControl.FlatAppearance.MouseOverBackColor = Color.FromArgb(185, 28, 28);
+                _overlayTimer.Start();
+            }
+
+            SyncOverlaysWithControlledWindows();
+            BindGridRows();
+
+            if (autoSelectedCount > 0)
+            {
+                DebugLogger.Info($"[Chống BAN IP] Đã tự động chọn thêm {autoSelectedCount} tiến trình Alla AI chưa được tick (tổng {allaWindows.Count} tiến trình).");
+            }
+
+            // 2. Cưỡng chế hủy mọi tác vụ đang chạy và thực thi Dis All hàng loạt ngay lập tức
+            _mirrorService.StopActiveSession(silent: true);
+            _inputCts?.Cancel();
+            if (_isSwapExecuting)
+                _scheduleCts?.Cancel();
+
+            _inputCts = new CancellationTokenSource();
+            ToggleAllaButtons(false);
+
+            allaWindows.Sort(ProcessWindowScanner.CompareWindowsNaturally);
+            int delayMs = (int)_numWindowDelayMs.Value;
+
+            var progress = new Progress<(int Current, int Total, WindowInfo Target)>(p =>
+            {
+                SetStatus($"[Chống BAN IP] Cưỡng chế Dis All [{p.Current}/{p.Total}] → PID {p.Target.ProcessId} ({p.Target.Title})...", ThemeColors.Danger);
+            });
+
+            var res = await _windowController.SendControlClickAsync(
+                allaWindows,
+                "Dis All",
+                hintRelX: null,
+                hintRelY: null,
+                ControlClickMethod.UiAutomationInvoke,
+                useSendMessage: false,
+                delayMs,
+                progress,
+                _inputCts.Token);
+
+            if (res.Failed == 0)
+            {
+                DebugLogger.Info($"[Chống BAN IP] Hoàn tất cưỡng chế Dis All trên {res.Succeeded}/{allaWindows.Count} tiến trình Alla AI.");
+                SetStatus($"[Chống BAN IP] Đã tự chọn {allaWindows.Count} Alla AI & cưỡng chế Dis All thành công ({res.Succeeded}/{allaWindows.Count})!", ThemeColors.Success);
+            }
+            else
+            {
+                DebugLogger.Warn($"[Chống BAN IP] Cưỡng chế Dis All: {res.Succeeded}/{allaWindows.Count} thành công, {res.Failed} lỗi ({res.LastError}).");
+                SetStatus($"[Chống BAN IP] Dis All: {res.Succeeded}/{allaWindows.Count} thành công, {res.Failed} lỗi ({res.LastError}).", ThemeColors.Warning);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            DebugLogger.Warn("[Chống BAN IP] Tác vụ Dis All đã bị hủy.");
+        }
+        catch (Exception ex)
+        {
+            DebugLogger.Error($"[Chống BAN IP] Lỗi ngoại lệ: {ex.Message}");
+            SetStatus($"[Chống BAN IP] Lỗi: {ex.Message}", ThemeColors.Danger);
+        }
+        finally
+        {
+            ToggleAllaButtons(true);
+            _isAntiBanExecuting = false;
+        }
+    }
+
+    #endregion
 
     private void SetStatus(string message, Color? color = null)
     {
@@ -1602,7 +1571,6 @@ public sealed class MainForm : Form
 
     private static string SavedPathConfigFile => Path.Combine(AppContext.BaseDirectory, "botmanager.path.txt");
     private static string SavedConfigBankFile => Path.Combine(AppContext.BaseDirectory, "botmanager.configbank.txt");
-    private static string SavedManualConfigBankFile => Path.Combine(AppContext.BaseDirectory, "botmanager.schedule_configbank.txt");
     private static string SavedRotationSlotsFile => Path.Combine(AppContext.BaseDirectory, "botmanager.rotation.json");
 
     private void OnDebugEntryLogged(string line)
@@ -1705,18 +1673,6 @@ public sealed class MainForm : Form
     {
         string dir = _txtConfigBankDir.Text.Trim().Trim('"');
         _configBankFiles = _configBankService.ScanIniFiles(dir);
-
-        _lblConfigBankCount.Text = $"{_configBankFiles.Count} file .ini";
-        if (_configBankFiles.Count > 0)
-        {
-            _lblConfigBankCount.BackColor = Color.FromArgb(220, 252, 231);
-            _lblConfigBankCount.ForeColor = Color.FromArgb(21, 128, 61);
-        }
-        else
-        {
-            _lblConfigBankCount.BackColor = Color.FromArgb(226, 232, 240);
-            _lblConfigBankCount.ForeColor = ThemeColors.TextPrimary;
-        }
 
         if (logDetails && !string.IsNullOrEmpty(dir))
         {
@@ -1848,11 +1804,11 @@ public sealed class MainForm : Form
         int count = (int)_numLaunchCount.Value;
         int delay = (int)_numLaunchDelay.Value;
 
+        _isBatchLaunching = true;
         _launchCts?.Cancel();
         _launchCts = new CancellationTokenSource();
 
         _btnStartLaunch.Enabled = false;
-        _btnStopLaunch.Enabled = true;
         _launchProgress.Maximum = count;
         _launchProgress.Value = 0;
 
@@ -1862,32 +1818,47 @@ public sealed class MainForm : Form
             SetStatus($"Đã khởi động: {i}/{count} cửa sổ...", ThemeColors.Primary);
         });
 
-        var (launched, error) = await _launcherService.LaunchBatchAsync(exe, count, delay, progress, _launchCts.Token);
+        try
+        {
+            var (launched, error) = await _launcherService.LaunchBatchAsync(exe, count, delay, progress, _launchCts.Token);
 
-        if (error is not null)
-        {
-            DebugLogger.Error(error);
-            SetStatus(error, ThemeColors.Danger);
+            if (error is not null)
+            {
+                DebugLogger.Error(error);
+                SetStatus(error, ThemeColors.Danger);
+            }
+            else if (_launchCts.IsCancellationRequested)
+            {
+                SetStatus($"Đã dừng ở cửa sổ {launched}/{count}.", ThemeColors.Warning);
+            }
+            else
+            {
+                DebugLogger.Info($"Hoàn tất mở hàng loạt {launched}/{count} cửa sổ từ '{exe}'.");
+                SetStatus($"Hoàn tất! Đã mở đủ {launched}/{count} cửa sổ.", ThemeColors.Success);
+                RefreshProcessGrid();
+            }
         }
-        else if (_launchCts.IsCancellationRequested)
+        finally
         {
-            SetStatus($"Đã dừng ở cửa sổ {launched}/{count}.", ThemeColors.Warning);
+            _isBatchLaunching = false;
+            _btnStartLaunch.Enabled = true;
         }
-        else
-        {
-            DebugLogger.Info($"Hoàn tất mở hàng loạt {launched}/{count} cửa sổ từ '{exe}'.");
-            SetStatus($"Hoàn tất! Đã mở đủ {launched}/{count} cửa sổ.", ThemeColors.Success);
-            RefreshProcessGrid();
-        }
-
-        _btnStartLaunch.Enabled = true;
-        _btnStopLaunch.Enabled = false;
     }
 
     private void StopBatchLaunch()
     {
-        _launchCts?.Cancel();
-        SetStatus("Đang dừng quá trình mở...", ThemeColors.Warning);
+        if (_isBatchLaunching)
+        {
+            _launchCts?.Cancel();
+            SetStatus("Đang dừng quá trình mở...", ThemeColors.Warning);
+            return;
+        }
+
+        // Khi không đang mở hàng loạt -> tắt ứng dụng hàng loạt các tiến trình đang bị điều khiển
+        if (!EnsureControllingActive())
+            return;
+
+        RunWindowAction(WindowAction.Close, confirmClose: true);
     }
 
     private void RefreshProcessGrid()
@@ -2376,30 +2347,6 @@ public sealed class MainForm : Form
         }
     }
 
-    private void OnManualSpecialOptionChanged()
-    {
-        bool enabled = _chkManualUseSpecial.Checked;
-        int count = (int)_numManualSpecialCount.Value;
-        _numManualSpecialCount.Enabled = enabled;
-
-        if (!_isSwapExecuting)
-        {
-            _btnRunManualSwap.Text = enabled
-                ? $"▶ Tiến hành ngay (+Đặc biệt ×{count})"
-                : "▶ Tiến hành ngay (4 bước)";
-        }
-    }
-
-    private void OnScheduleModeChanged()
-    {
-        bool isRotation = _radModeRotation.Checked;
-        _panelRotationMode.Visible = isRotation;
-        _panelManualMode.Visible = !isRotation;
-
-        _radModeRotation.ForeColor = isRotation ? ThemeColors.Primary : ThemeColors.TextPrimary;
-        _radModeManual.ForeColor = !isRotation ? ThemeColors.Primary : ThemeColors.TextPrimary;
-    }
-
     private void TryLoadSavedRotationSlots()
     {
         try
@@ -2676,7 +2623,6 @@ public sealed class MainForm : Form
         }
 
         _isRotationArmed = true;
-        _radModeManual.Enabled = false;
         _btnAddRotSlot.Enabled = false;
         _btnRemoveRotSlot.Enabled = false;
         _chkRotUseSpecial.Enabled = false;
@@ -2726,145 +2672,6 @@ public sealed class MainForm : Form
         UpdateScheduleCountdownLabel();
     }
 
-    private void TryLoadSavedManualConfigBankPath()
-    {
-        try
-        {
-            if (!File.Exists(SavedManualConfigBankFile))
-                return;
-
-            string savedDir = File.ReadAllText(SavedManualConfigBankFile).Trim().Trim('"');
-            if (!string.IsNullOrEmpty(savedDir) && Directory.Exists(savedDir))
-            {
-                _txtManualConfigBankDir.Text = savedDir;
-                RefreshManualConfigBankFiles(logDetails: true);
-            }
-        }
-        catch (Exception ex)
-        {
-            DebugLogger.Warn($"Không đọc được cấu hình Config Bank thủ công: {ex.Message}");
-        }
-    }
-
-    private void SetManualConfigBankFolder(string folderPath)
-    {
-        string fullDir = Path.GetFullPath(folderPath.Trim().Trim('"'));
-        _txtManualConfigBankDir.Text = fullDir;
-
-        try
-        {
-            File.WriteAllText(SavedManualConfigBankFile, fullDir);
-        }
-        catch
-        {
-            // Bỏ qua lỗi lưu cấu hình
-        }
-
-        RefreshManualConfigBankFiles(logDetails: true);
-        SetStatus($"Đã chọn Config Bank Thay Team thủ công: {fullDir} ({_manualSwapConfigFiles.Count} file .ini).",
-            _manualSwapConfigFiles.Count > 0 ? ThemeColors.Success : ThemeColors.Warning);
-    }
-
-    private bool BrowseManualConfigBankFolder()
-    {
-        try
-        {
-            using var dlg = new FolderBrowserDialog
-            {
-                Description = "Chọn thư mục Config Bank (.ini) để Thay Team thủ công",
-                UseDescriptionForTitle = true,
-                ShowNewFolderButton = false
-            };
-
-            string current = _txtManualConfigBankDir.Text.Trim().Trim('"');
-            if (!string.IsNullOrEmpty(current) && Directory.Exists(current))
-                dlg.InitialDirectory = current;
-
-            if (dlg.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dlg.SelectedPath))
-            {
-                SetManualConfigBankFolder(dlg.SelectedPath);
-                return true;
-            }
-        }
-        catch (Exception ex)
-        {
-            DebugLogger.Error($"Lỗi chọn thư mục Config Bank thủ công: {ex.Message}");
-            MessageBox.Show(this, $"Không thể chọn thư mục: {ex.Message}", "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
-
-        return false;
-    }
-
-    private void RefreshManualConfigBankFiles(bool logDetails)
-    {
-        string dir = _txtManualConfigBankDir.Text.Trim().Trim('"');
-        _manualSwapConfigFiles = _configBankService.ScanIniFiles(dir);
-
-        _lblManualConfigCount.Text = $"{_manualSwapConfigFiles.Count} file .ini";
-        if (_manualSwapConfigFiles.Count > 0)
-        {
-            _lblManualConfigCount.BackColor = Color.FromArgb(220, 252, 231);
-            _lblManualConfigCount.ForeColor = Color.FromArgb(21, 128, 61);
-        }
-        else
-        {
-            _lblManualConfigCount.BackColor = Color.FromArgb(226, 232, 240);
-            _lblManualConfigCount.ForeColor = ThemeColors.TextPrimary;
-        }
-
-        if (logDetails && !string.IsNullOrEmpty(dir))
-            DebugLogger.Info($"Quét Config Bank thủ công '{dir}': tìm thấy {_manualSwapConfigFiles.Count} file .ini.");
-    }
-
-    private async Task ToggleOrRunManualSwapAsync()
-    {
-        if (_isSwapExecuting)
-        {
-            CancelAllScheduleOrSwap(logReason: "Người dùng bấm Hủy Thay Team thủ công.");
-            return;
-        }
-
-        if (!EnsureControllingActive())
-            return;
-
-        string dir = _txtManualConfigBankDir.Text.Trim().Trim('"');
-        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
-        {
-            if (!BrowseManualConfigBankFolder())
-                return;
-            dir = _txtManualConfigBankDir.Text.Trim().Trim('"');
-        }
-
-        RefreshManualConfigBankFiles(logDetails: true);
-        if (_manualSwapConfigFiles.Count == 0)
-        {
-            MessageBox.Show(this, $"Thư mục Config Bank không có file .ini nào:\n{dir}", "Config Bank trống", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
-        }
-
-        _radModeRotation.Enabled = false;
-        _btnRunManualSwap.Text = "⏹ Hủy đang chạy";
-        _btnRunManualSwap.BackColor = ThemeColors.Danger;
-        _btnRunManualSwap.FlatAppearance.MouseOverBackColor = Color.FromArgb(185, 28, 28);
-
-        try
-        {
-            await ExecuteFourStepTeamSwapAsync(
-                dir,
-                "Thủ công",
-                _chkManualUseSpecial.Checked,
-                (int)_numManualSpecialCount.Value);
-        }
-        finally
-        {
-            _btnRunManualSwap.BackColor = ThemeColors.Success;
-            _btnRunManualSwap.FlatAppearance.MouseOverBackColor = Color.FromArgb(21, 128, 61);
-            _radModeRotation.Enabled = true;
-            OnManualSpecialOptionChanged();
-            UpdateScheduleCountdownLabel();
-        }
-    }
-
     private void CancelAllScheduleOrSwap(string logReason)
     {
         _scheduleTimer.Stop();
@@ -2878,8 +2685,6 @@ public sealed class MainForm : Form
         foreach (var slot in _rotationSlots)
             slot.RuntimeStatus = "Đã dừng";
 
-        _radModeManual.Enabled = true;
-        _radModeRotation.Enabled = true;
         _btnAddRotSlot.Enabled = true;
         _btnRemoveRotSlot.Enabled = true;
         _chkRotUseSpecial.Enabled = true;
@@ -2887,11 +2692,7 @@ public sealed class MainForm : Form
 
         _btnToggleRotation.Text = "▶ Bật hẹn giờ";
         _btnToggleRotation.BackColor = ThemeColors.Success;
-        _btnToggleRotation.FlatAppearance.MouseOverBackColor = Color.FromArgb(21, 128, 61);
-
-        _btnRunManualSwap.BackColor = ThemeColors.Success;
-        _btnRunManualSwap.FlatAppearance.MouseOverBackColor = Color.FromArgb(21, 128, 61);
-        OnManualSpecialOptionChanged();
+        _btnToggleRotation.FlatAppearance.MouseOverBackColor = ThemeColors.PrimaryHover;
 
         SortAndBindRotationGrid();
         UpdateScheduleCountdownLabel();
@@ -3831,6 +3632,162 @@ public sealed class MainForm : Form
         return (UiAutomationHelper.CheckBoxEnsureStatus.NotFound, $"Không tìm thấy tab 'Thông báo & Chat' / 'Shop' hoặc hộp kiểm '{checkBoxName}'.");
     }
 
+    private void BuildFlowContextMenu()
+    {
+        _flowContextMenu = new ContextMenuStrip
+        {
+            Font = new Font("Segoe UI", 9f),
+            BackColor = Color.White,
+            ShowImageMargin = false
+        };
+
+        string?[] flowItems =
+        [
+            "Cắn phù - dị giới",
+            null,
+            "Nhặt item CHB BLG",
+            "Vào event 2k",
+            "Vào 40NPC",
+            "Đánh 3 lượt boss đoàn",
+            "Đánh boss thế giới 5 lần",
+            "Bán đồ",
+            "Mua HP",
+            "Mua SP",
+            "Solo PBĐ 50 + 80",
+            "PBĐ tìm kho báu 1 lần",
+            "PBĐ tìm kho báu 2 lần liên tiếp",
+            null,
+            "Chạy PB đội 20 50 80 solo",
+            "Chạy PB đội 20 50 80 đội (chủ party)",
+            null,
+            "Hợp hết lông (tới cấp 5)",
+            "Đổi vé & nâng cấp ngựa",
+            "Mở - phân giải - vứt hộp 50",
+            null,
+            "Mở thành cự thú"
+        ];
+
+        foreach (string? itemText in flowItems)
+        {
+            if (itemText is null)
+            {
+                _flowContextMenu.Items.Add(new ToolStripSeparator());
+                continue;
+            }
+
+            string captured = itemText;
+            var mi = new ToolStripMenuItem(captured);
+            mi.Click += async (_, _) => await ExecuteFlowBatchAsync(captured);
+            _flowContextMenu.Items.Add(mi);
+        }
+    }
+
+    private void ShowFlowDropdownMenu()
+    {
+        if (!EnsureControllingActive())
+            return;
+
+        if (GetControlledWindows().Count == 0)
+        {
+            SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để sử dụng Flow.", ThemeColors.Warning);
+            return;
+        }
+
+        _flowContextMenu.Show(_btnAllaFlow, new Point(0, _btnAllaFlow.Height));
+    }
+
+    private async Task ExecuteFlowBatchAsync(string flowItemText)
+    {
+        if (!EnsureControllingActive())
+            return;
+
+        var targets = GetControlledWindows();
+        if (targets.Count == 0)
+        {
+            SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để chạy Flow.", ThemeColors.Warning);
+            return;
+        }
+
+        _inputCts?.Cancel();
+        _inputCts = new CancellationTokenSource();
+        CancellationToken ct = _inputCts.Token;
+
+        ToggleAllaButtons(false);
+        int delayMs = (int)_numWindowDelayMs.Value;
+        int succeeded = 0;
+        int failed = 0;
+        string? lastErr = null;
+
+        DebugLogger.Info($"=== Bắt đầu Flow '{flowItemText}' trên {targets.Count} tiến trình (Delay={delayMs}ms) ===");
+
+        try
+        {
+            for (int i = 0; i < targets.Count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var target = targets[i];
+                SetStatus($"[Flow: {flowItemText}] [{i + 1}/{targets.Count}] → PID {target.ProcessId} ({target.Title})...", ThemeColors.Primary);
+
+                var (ok, method, err) = await UiAutomationHelper.ExecuteFlowMenuItemAsync(target.Hwnd, target.ProcessId, flowItemText, ct);
+                if (ok)
+                {
+                    succeeded++;
+                    DebugLogger.Info($"[Flow] [{i + 1}/{targets.Count}] PID={target.ProcessId}: THÀNH CÔNG '{flowItemText}' ({method}).");
+                }
+                else
+                {
+                    failed++;
+                    lastErr = err;
+                    DebugLogger.Warn($"[Flow] [{i + 1}/{targets.Count}] PID={target.ProcessId}: THẤT BẠI '{flowItemText}' -> {err}");
+                }
+
+                if (delayMs > 0 && i < targets.Count - 1)
+                    await Task.Delay(delayMs, ct);
+            }
+
+            if (failed == 0)
+                SetStatus($"Hoàn tất Flow '{flowItemText}' trên {succeeded}/{targets.Count} tiến trình!", ThemeColors.Success);
+            else
+                SetStatus($"Xong Flow '{flowItemText}': {succeeded}/{targets.Count} thành công, {failed} lỗi ({lastErr}).", ThemeColors.Warning);
+        }
+        catch (OperationCanceledException)
+        {
+            DebugLogger.Warn($"[Flow] Đã hủy Flow '{flowItemText}' giữa chừng.");
+            SetStatus($"Đã dừng Flow '{flowItemText}'.", ThemeColors.Warning);
+        }
+        catch (Exception ex)
+        {
+            DebugLogger.Error($"[Flow] Lỗi ngoại lệ: {ex.Message}");
+            SetStatus($"Lỗi Flow '{flowItemText}': {ex.Message}", ThemeColors.Danger);
+        }
+        finally
+        {
+            ToggleAllaButtons(true);
+        }
+    }
+
+    private void OpenScriptTrainSyncDialog()
+    {
+        if (!EnsureControllingActive())
+            return;
+
+        var targets = GetControlledWindows();
+        if (targets.Count == 0)
+        {
+            SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để mở 'Script Train'.", ThemeColors.Warning);
+            return;
+        }
+
+        _mirrorService.StopActiveSession(silent: true);
+
+        using var dlg = new ScriptTrainSyncForm(
+            targets,
+            () => (int)_numWindowDelayMs.Value,
+            (msg, col) => SetStatus(msg, col));
+
+        dlg.ShowDialog(this);
+    }
+
     private void ToggleAllaButtons(bool enabled)
     {
         _btnAllaLogAll.Enabled = enabled;
@@ -3840,7 +3797,9 @@ public sealed class MainForm : Form
         _btnAllaLoadConfig.Enabled = enabled;
         _btnAllaSpecial.Enabled = enabled;
         _btnAllaAllMenu.Enabled = enabled;
+        _btnAllaFlow.Enabled = enabled;
         _btnAllaSettingAuto.Enabled = enabled;
+        _btnAllaScriptTrain.Enabled = enabled;
         _btnAllaQuickSaveF2.Enabled = enabled;
         _btnAllaShop.Enabled = enabled;
     }
