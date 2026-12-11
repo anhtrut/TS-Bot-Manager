@@ -259,3 +259,101 @@ public static class ButtonStyler
         };
     }
 }
+
+/// <summary>
+/// Nút Header hiện đại hỗ trợ hiệu ứng quét vệt sáng trắng-xanh nhạt (shimmer) khi khởi động tính năng.
+/// </summary>
+public sealed class ShimmerHeaderButton : Button
+{
+    private readonly System.Windows.Forms.Timer _shimmerTimer = new() { Interval = 30 };
+    private DateTime _shimmerEndAt;
+    private float _shimmerProgress; // 0..1
+    private bool _shimmerActive;
+
+    public ShimmerHeaderButton()
+    {
+        DoubleBuffered = true;
+        FlatStyle = FlatStyle.Flat;
+        Cursor = Cursors.Hand;
+        UseVisualStyleBackColor = false;
+        FlatAppearance.BorderSize = 0;
+
+        _shimmerTimer.Tick += (_, _) =>
+        {
+            if (DateTime.UtcNow >= _shimmerEndAt)
+            {
+                StopShimmer();
+                return;
+            }
+
+            _shimmerProgress += 0.032f;
+            if (_shimmerProgress > 1.35f)
+                _shimmerProgress = -0.35f;
+
+            Invalidate();
+        };
+    }
+
+    public void StartShimmer(double durationSeconds = 5.0)
+    {
+        _shimmerEndAt = DateTime.UtcNow.AddSeconds(durationSeconds);
+        _shimmerProgress = -0.35f;
+        _shimmerActive = true;
+        _shimmerTimer.Start();
+        Invalidate();
+    }
+
+    public void StopShimmer()
+    {
+        _shimmerActive = false;
+        _shimmerTimer.Stop();
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs pevent)
+    {
+        base.OnPaint(pevent);
+
+        if (!_shimmerActive || Width <= 0 || Height <= 0)
+            return;
+
+        var g = pevent.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        float bandWidth = Math.Max(36f, Width * 0.42f);
+        float centerX = _shimmerProgress * Width;
+        float x0 = centerX - bandWidth / 2f;
+        float x1 = centerX + bandWidth / 2f;
+
+        var sweepRect = new RectangleF(x0 - 8f, 0, bandWidth + 16f, Height);
+        using var brush = new LinearGradientBrush(
+            new PointF(x0, 0),
+            new PointF(x1, Height * 0.45f),
+            Color.FromArgb(0, 224, 242, 254),
+            Color.FromArgb(0, 224, 242, 254));
+
+        brush.InterpolationColors = new ColorBlend
+        {
+            Colors =
+            [
+                Color.FromArgb(0, 186, 230, 253),
+                Color.FromArgb(145, 224, 242, 254),
+                Color.FromArgb(205, 255, 255, 255),
+                Color.FromArgb(145, 224, 242, 254),
+                Color.FromArgb(0, 186, 230, 253)
+            ],
+            Positions = [0f, 0.30f, 0.50f, 0.70f, 1f]
+        };
+
+        g.SetClip(ClientRectangle);
+        g.FillRectangle(brush, sweepRect);
+        g.ResetClip();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            _shimmerTimer.Dispose();
+        base.Dispose(disposing);
+    }
+}
