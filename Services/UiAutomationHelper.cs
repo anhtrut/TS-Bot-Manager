@@ -48,6 +48,55 @@ public sealed record UiaTeamTabMatch(
     double Left,
     int Index);
 
+public enum SettingCheckState
+{
+    UncheckedNormal,  // Trống: Tắt (Click thường)
+    CheckedNormal,    // Tick xanh dương: Bật (Click thường)
+    CheckedShift,     // Tick đỏ: Bật (Shift + Click áp dụng toàn đội)
+    UncheckedShift    // Viền đỏ: Tắt (Shift + Click áp dụng toàn đội)
+}
+
+public sealed record UiaSettingCheckBoxInfo(
+    AutomationElement Element,
+    string DisplayName,
+    string NormalizedName,
+    string AutomationId,
+    int OrdinalIndex,
+    bool IsChecked,
+    Rect Bounds);
+
+public sealed record SettingSyncItemSpec(
+    string DisplayName,
+    string NormalizedName,
+    string AutomationId,
+    int OrdinalIndex,
+    SettingCheckState TargetState);
+
+public sealed record SettingVerifyResult(
+    bool OpenedSetting,
+    int TotalExpected,
+    int MatchedCount,
+    int AppliedChanges,
+    List<string> MismatchedNames,
+    string? Error,
+    int AccountsSynced = 1);
+
+public sealed record HpSpValues(
+    string? BuyHp,
+    string? BuySp,
+    string? ThresholdHp,
+    string? ThresholdSp);
+
+public sealed record HpSpSyncSpec(
+    string? NewBuyHp,
+    string? NewBuySp,
+    string? NewThresholdHp,
+    string? NewThresholdSp)
+{
+    public bool HasAnyChange =>
+        NewBuyHp is not null || NewBuySp is not null || NewThresholdHp is not null || NewThresholdSp is not null;
+}
+
 /// <summary>
 /// Hỗ trợ Windows UI Automation (UIA) để tìm và kích hoạt trực tiếp các nút trong ứng dụng WPF (như AllaBotCS.exe)
 /// mà Win32 EnumChildWindows không nhìn thấy do WPF chỉ dùng 1 HWND duy nhất.
@@ -692,8 +741,18 @@ public static class UiAutomationHelper
                 if (!mOk)
                     await ActivateButtonAsync(mainHwnd, menuPartyBtn, ControlClickMethod.MouseMessages, false, ct);
 
-                await Task.Delay(380, ct);
+                await Task.Delay(420, ct);
                 btn = await Task.Run(() => FindBestButton(mainHwnd, "Setting Tự Động", out _), ct);
+            }
+            else
+            {
+                var (tabOk, tabMethod, _) = await SelectTabOrClickAsync(mainHwnd, "Menu & Party", ct);
+                if (tabOk)
+                {
+                    DebugLogger.Info($"PID={pid}: Đã mở rộng 'Menu & Party' qua {tabMethod}, chờ hiện nút 'Setting Tự Động'...");
+                    await Task.Delay(420, ct);
+                    btn = await Task.Run(() => FindBestButton(mainHwnd, "Setting Tự Động", out _), ct);
+                }
             }
         }
 
@@ -1546,6 +1605,670 @@ public static class UiAutomationHelper
         await Task.Delay(30, ct);
         bool up = User32.PostMessage(windowHwnd, User32.WM_LBUTTONUP, IntPtr.Zero, lParam);
         return down && up;
+    }
+
+    #endregion
+
+    #region Cửa sổ giả lập tổng Setting Tự Động & Đồng bộ xác minh (v1.0.7-test)
+
+    /// <summary>
+    /// Quét toàn bộ CheckBox trong cửa sổ Setting Tự Động (kèm trạng thái hiện tại, OrdinalIndex và tọa độ để phân nhóm).
+    /// </summary>
+    public static List<UiaSettingCheckBoxInfo> ScanSettingCheckBoxes(IntPtr settingHwnd)
+    {
+        var results = new List<UiaSettingCheckBoxInfo>();
+        if (!User32.IsWindow(settingHwnd))
+            return results;
+
+        try
+        {
+            AutomationElement? root = AutomationElement.FromHandle(settingHwnd);
+            if (root is null)
+                return results;
+
+            var cond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox);
+            var found = root.FindAll(TreeScope.Descendants, cond);
+            var nameCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (AutomationElement el in found)
+            {
+                try
+                {
+                    string display = ExtractDisplayName(el);
+                    string norm = ProcessWindowScanner.NormalizeControlText(display);
+                    string autoId = el.Current.AutomationId ?? string.Empty;
+
+                    if (string.IsNullOrWhiteSpace(norm) && string.IsNullOrWhiteSpace(autoId))
+                        continue;
+
+                    // Loại bỏ các CheckBox của cửa sổ chính Alla AI nếu Setting Tự Động là overlay nằm trong MainWindow
+                    if (IsMainWindowNonSettingCheckBox(norm))
+                        continue;
+
+                    bool isChecked = TryReadToggleState(el) == ToggleState.On;
+                    Rect bounds = el.Current.BoundingRectangle;
+
+                    nameCounts.TryGetValue(norm, out int ordinal);
+                    nameCounts[norm] = ordinal + 1;
+
+                    results.Add(new UiaSettingCheckBoxInfo(el, display, norm, autoId, ordinal, isChecked, bounds));
+                }
+                catch { }
+            }
+        }
+        catch (Exception ex)
+        {
+            DebugLogger.Error($"ScanSettingCheckBoxes(0x{settingHwnd.ToInt64():X8}) lỗi: {ex.Message}");
+        }
+
+        return results;
+    }
+
+    private static bool IsMainWindowNonSettingCheckBox(string norm)
+    {
+        return norm.Equals("Low Ram", StringComparison.OrdinalIgnoreCase)
+            || norm.Equals("Gmail", StringComparison.OrdinalIgnoreCase)
+            || norm.Equals("Tạo Char", StringComparison.OrdinalIgnoreCase)
+            || norm.Equals("Auto mem", StringComparison.OrdinalIgnoreCase)
+            || norm.Equals("Chọn kênh", StringComparison.OrdinalIgnoreCase)
+            || norm.Equals("Tự động chạy trốn", StringComparison.OrdinalIgnoreCase)
+            || norm.Equals("Tự đổi safe", StringComparison.OrdinalIgnoreCase)
+            || norm.Equals("Tự điền", StringComparison.OrdinalIgnoreCase)
+            || norm.Equals("Train", StringComparison.OrdinalIgnoreCase)
+            || norm.Equals("Xe", StringComparison.OrdinalIgnoreCase)
+            || norm.Equals("Chế độ AI", StringComparison.OrdinalIgnoreCase)
+            || norm.Equals("AIv2", StringComparison.OrdinalIgnoreCase)
+            || norm.Equals("Tự động rút thẻ", StringComparison.OrdinalIgnoreCase)
+            || norm.Equals("Tự động rút tướng", StringComparison.OrdinalIgnoreCase)
+            || norm.Equals("Tự động mua Triệu gọi 60k", StringComparison.OrdinalIgnoreCase)
+            || norm.Equals("Tự động mua Vé Dị Giới", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static UiaSettingCheckBoxInfo? MatchSettingCheckBox(
+        IReadOnlyList<UiaSettingCheckBoxInfo> liveBoxes,
+        SettingSyncItemSpec spec)
+    {
+        if (!string.IsNullOrWhiteSpace(spec.AutomationId))
+        {
+            var byId = liveBoxes.FirstOrDefault(b =>
+                string.Equals(b.AutomationId, spec.AutomationId, StringComparison.OrdinalIgnoreCase));
+            if (byId is not null)
+                return byId;
+        }
+
+        var exactMatches = liveBoxes
+            .Where(b => string.Equals(b.NormalizedName, spec.NormalizedName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (exactMatches.Count > 0)
+        {
+            int idx = Math.Clamp(spec.OrdinalIndex, 0, exactMatches.Count - 1);
+            return exactMatches[idx];
+        }
+
+        if (spec.NormalizedName.Length >= 6)
+        {
+            var contains = liveBoxes.FirstOrDefault(b =>
+                b.NormalizedName.Contains(spec.NormalizedName, StringComparison.OrdinalIgnoreCase)
+                || spec.NormalizedName.Contains(b.NormalizedName, StringComparison.OrdinalIgnoreCase));
+            if (contains is not null)
+                return contains;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Đọc 4 ô nhập HP/SP (Số lượng HP, Số lượng SP, Ngưỡng HP %, Ngưỡng SP %) trong cửa sổ Setting Tự Động.
+    /// </summary>
+    public static HpSpValues ReadHpSpValues(IntPtr settingHwnd)
+    {
+        var (buyHpEl, buySpEl, threshHpEl, threshSpEl) = FindHpSpEditElements(settingHwnd);
+        return new HpSpValues(
+            TryReadEditValue(buyHpEl),
+            TryReadEditValue(buySpEl),
+            TryReadEditValue(threshHpEl),
+            TryReadEditValue(threshSpEl));
+    }
+
+    private static (AutomationElement? BuyHp, AutomationElement? BuySp, AutomationElement? ThreshHp, AutomationElement? ThreshSp) FindHpSpEditElements(IntPtr settingHwnd)
+    {
+        if (!User32.IsWindow(settingHwnd))
+            return (null, null, null, null);
+
+        try
+        {
+            AutomationElement? root = AutomationElement.FromHandle(settingHwnd);
+            if (root is null)
+                return (null, null, null, null);
+
+            // 1. Tìm mốc nút "Mua ngay" và nhãn "Số lượng HP" / "Ngưỡng ăn"
+            Rect muaNgayRect = Rect.Empty;
+            Rect qtyLabelRect = Rect.Empty;
+            Rect threshLabelRect = Rect.Empty;
+
+            var btnCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button);
+            foreach (AutomationElement b in root.FindAll(TreeScope.Descendants, btnCond))
+            {
+                try
+                {
+                    string norm = ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(b));
+                    if (string.Equals(norm, "Mua ngay", StringComparison.OrdinalIgnoreCase))
+                    {
+                        muaNgayRect = b.Current.BoundingRectangle;
+                        break;
+                    }
+                }
+                catch { }
+            }
+
+            var textCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text);
+            foreach (AutomationElement t in root.FindAll(TreeScope.Descendants, textCond))
+            {
+                try
+                {
+                    string norm = ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(t));
+                    if (qtyLabelRect.IsEmpty && norm.Contains("Số lượng HP", StringComparison.OrdinalIgnoreCase))
+                        qtyLabelRect = t.Current.BoundingRectangle;
+                    else if (threshLabelRect.IsEmpty && (norm.Contains("Ngưỡng ăn", StringComparison.OrdinalIgnoreCase) || norm.Contains("hồi tới", StringComparison.OrdinalIgnoreCase)))
+                        threshLabelRect = t.Current.BoundingRectangle;
+                }
+                catch { }
+            }
+
+            // 2. Lấy toàn bộ các ô Edit có tọa độ hiển thị hợp lệ
+            var editCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit);
+            var edits = new List<(AutomationElement El, Rect Bounds)>();
+            foreach (AutomationElement ed in root.FindAll(TreeScope.Descendants, editCond))
+            {
+                try
+                {
+                    Rect r = ed.Current.BoundingRectangle;
+                    if (!r.IsEmpty && r.Width > 10 && r.Height > 10)
+                        edits.Add((ed, r));
+                }
+                catch { }
+            }
+
+            if (edits.Count == 0)
+                return (null, null, null, null);
+
+            // Hàng 1: Số lượng HP / SP (cùng hàng dọc với nút "Mua ngay" hoặc nhãn "Số lượng HP", và nằm bên trái "Mua ngay")
+            List<(AutomationElement El, Rect Bounds)> row1 = [];
+            if (!muaNgayRect.IsEmpty)
+            {
+                double midY = muaNgayRect.Top + muaNgayRect.Height / 2.0;
+                row1 = edits
+                    .Where(e => Math.Abs((e.Bounds.Top + e.Bounds.Height / 2.0) - midY) <= 18
+                             && e.Bounds.Left < muaNgayRect.Left
+                             && (qtyLabelRect.IsEmpty || e.Bounds.Left >= qtyLabelRect.Left + 20))
+                    .OrderBy(e => e.Bounds.Left)
+                    .ToList();
+            }
+            else if (!qtyLabelRect.IsEmpty)
+            {
+                double midY = qtyLabelRect.Top + qtyLabelRect.Height / 2.0;
+                row1 = edits
+                    .Where(e => Math.Abs((e.Bounds.Top + e.Bounds.Height / 2.0) - midY) <= 18
+                             && e.Bounds.Left >= qtyLabelRect.Right - 10)
+                    .OrderBy(e => e.Bounds.Left)
+                    .ToList();
+            }
+
+            // Hàng 2: Ngưỡng ăn / hồi tới (%)
+            List<(AutomationElement El, Rect Bounds)> row2 = [];
+            if (!threshLabelRect.IsEmpty)
+            {
+                double midY = threshLabelRect.Top + threshLabelRect.Height / 2.0;
+                row2 = edits
+                    .Where(e => Math.Abs((e.Bounds.Top + e.Bounds.Height / 2.0) - midY) <= 18
+                             && e.Bounds.Left >= threshLabelRect.Left + 20)
+                    .OrderBy(e => e.Bounds.Left)
+                    .ToList();
+            }
+
+            // Fallback cho Hàng 2 theo cột của Hàng 1 (ngay bên dưới 2 ô Hàng 1)
+            if (row2.Count < 2 && row1.Count >= 2)
+            {
+                double minLeft = row1[0].Bounds.Left - 25;
+                double maxLeft = row1[1].Bounds.Right + 25;
+                double minTop = row1[0].Bounds.Bottom + 10;
+                double maxTop = row1[0].Bounds.Bottom + 90;
+
+                row2 = edits
+                    .Where(e => e.Bounds.Left >= minLeft && e.Bounds.Right <= maxLeft
+                             && e.Bounds.Top >= minTop && e.Bounds.Top <= maxTop)
+                    .OrderBy(e => e.Bounds.Left)
+                    .ToList();
+            }
+
+            AutomationElement? buyHp = row1.Count >= 1 ? row1[0].El : null;
+            AutomationElement? buySp = row1.Count >= 2 ? row1[1].El : null;
+            AutomationElement? threshHp = row2.Count >= 1 ? row2[0].El : null;
+            AutomationElement? threshSp = row2.Count >= 2 ? row2[1].El : null;
+
+            return (buyHp, buySp, threshHp, threshSp);
+        }
+        catch (Exception ex)
+        {
+            DebugLogger.Debug($"FindHpSpEditElements lỗi: {ex.Message}");
+            return (null, null, null, null);
+        }
+    }
+
+    private static string? TryReadEditValue(AutomationElement? editEl)
+    {
+        if (editEl is null)
+            return null;
+
+        try
+        {
+            if (editEl.TryGetCurrentPattern(ValuePattern.Pattern, out object? obj) && obj is ValuePattern vp)
+                return vp.Current.Value?.Trim();
+        }
+        catch { }
+
+        return null;
+    }
+
+    private static bool TrySetEditValue(AutomationElement? editEl, string newValue)
+    {
+        if (editEl is null)
+            return false;
+
+        try
+        {
+            if (editEl.TryGetCurrentPattern(ValuePattern.Pattern, out object? obj) && obj is ValuePattern vp)
+            {
+                vp.SetValue(newValue);
+                return true;
+            }
+        }
+        catch (Exception ex)
+        {
+            DebugLogger.Debug($"TrySetEditValue('{newValue}') lỗi: {ex.Message}");
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Thực thi Lưu Nhanh (F2) trên 1 tiến trình: ưu tiên bấm nút "Lưu Nhanh (F2)", nếu không thấy (thu gọn) gửi phím F2 ngầm.
+    /// </summary>
+    public static async Task<(bool Ok, string MethodUsed, string? Error)> QuickSaveF2WindowAsync(
+        IntPtr mainHwnd,
+        uint pid,
+        CancellationToken ct)
+    {
+        if (!User32.IsWindow(mainHwnd))
+            return (false, "F2", "Cửa sổ không còn tồn tại.");
+
+        var btn = await Task.Run(() =>
+            FindBestButton(mainHwnd, "Lưu Nhanh (F2)", out _)
+            ?? FindBestButton(mainHwnd, "Lưu Nhanh", out _), ct);
+
+        if (btn is not null && btn.IsEnabled)
+        {
+            var (ok, method, _) = await ActivateButtonAsync(
+                mainHwnd,
+                btn,
+                ControlClickMethod.UiAutomationInvoke,
+                fireAndForgetForModalDialog: true,
+                ct);
+            if (ok)
+                return (true, $"Nút '{btn.DisplayName}' ({method})", null);
+        }
+
+        // Dự phòng gửi phím F2 trực tiếp bằng PostMessage
+        IntPtr vkF2 = (IntPtr)(int)Keys.F2;
+        bool down = User32.PostMessage(mainHwnd, User32.WM_KEYDOWN, vkF2, User32.MakeKeyLParam(Keys.F2, isKeyUp: false));
+        await Task.Delay(35, ct);
+        bool up = User32.PostMessage(mainHwnd, User32.WM_KEYUP, vkF2, User32.MakeKeyLParam(Keys.F2, isKeyUp: true));
+
+        if (down && up)
+            return (true, "Phím F2 (WM_KEYDOWN/UP)", null);
+
+        return (false, "F2", "Không bấm được nút Lưu Nhanh và gửi phím F2 thất bại.");
+    }
+
+    /// <summary>
+    /// Đồng bộ toàn bộ trạng thái CheckBox tiêu chuẩn + giá trị HP/SP (nếu người dùng có thay đổi)
+    /// lên một tiến trình Alla AI (có thể lặp qua tất cả tài khoản phụ trong team nếu syncSubAccounts = true),
+    /// sau đó QUÉT LẠI & SO SÁNH xác minh từng ô (tự retry 1 lần nếu có ô bị lệch).
+    /// </summary>
+    public static async Task<SettingVerifyResult> SyncAndVerifySettingOnWindowAsync(
+        IntPtr mainHwnd,
+        uint pid,
+        IReadOnlyList<SettingSyncItemSpec> standardSpecs,
+        HpSpSyncSpec? hpSpSpec,
+        bool syncSubAccounts,
+        bool closeAfterSync,
+        CancellationToken ct)
+    {
+        if (!User32.IsWindow(mainHwnd))
+            return new SettingVerifyResult(false, standardSpecs.Count, 0, 0, [], "Cửa sổ tiến trình không còn tồn tại.", 0);
+
+        if (User32.IsIconic(mainHwnd))
+        {
+            User32.ShowWindow(mainHwnd, User32.SW_RESTORE);
+            await Task.Delay(120, ct);
+        }
+
+        // Nếu người dùng chọn đồng bộ cả tài khoản phụ -> duyệt toàn bộ các tab thành viên trong team
+        if (syncSubAccounts)
+        {
+            // Đóng sẵn Setting Tự Động nếu đang mở để chuyển tab thành viên mượt mà
+            var existingBefore = await Task.Run(() => FindExistingSettingUi(pid, mainHwnd), ct);
+            if (existingBefore.SettingHwnd != IntPtr.Zero)
+            {
+                await CloseSettingWindowAsync(existingBefore.SettingHwnd, existingBefore.IsSeparateWindow, ct);
+                await Task.Delay(140, ct);
+            }
+
+            var teamTabs = await Task.Run(() => FindTeamMemberTabs(mainHwnd), ct);
+            if (teamTabs.Count > 1)
+            {
+                int sumExpected = 0;
+                int sumMatched = 0;
+                int sumApplied = 0;
+                int syncedAccs = 0;
+                var allMismatches = new List<string>();
+
+                for (int t = 0; t < teamTabs.Count; t++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var tab = teamTabs[t];
+                    var (selOk, _, selErr) = await SelectTabElementAsync(mainHwnd, tab.Element, tab.NormalizedName, ct);
+                    if (!selOk)
+                    {
+                        allMismatches.Add($"[{tab.NormalizedName}: không chuyển được tab - {selErr}]");
+                        continue;
+                    }
+
+                    await Task.Delay(150, ct);
+
+                    // Luôn đóng Setting sau mỗi tài khoản phụ để tài khoản kế tiếp mở sạch dữ liệu mới (trừ tài khoản cuối nếu !closeAfterSync)
+                    bool shouldClose = closeAfterSync || (t < teamTabs.Count - 1);
+                    var subRes = await SyncSingleAccountSettingAsync(mainHwnd, pid, standardSpecs, hpSpSpec, shouldClose, ct);
+
+                    if (!subRes.OpenedSetting || !string.IsNullOrEmpty(subRes.Error))
+                    {
+                        allMismatches.Add($"[{tab.NormalizedName}: {subRes.Error}]");
+                    }
+                    else
+                    {
+                        syncedAccs++;
+                        sumExpected += subRes.TotalExpected;
+                        sumMatched += subRes.MatchedCount;
+                        sumApplied += subRes.AppliedChanges;
+                        foreach (string m in subRes.MismatchedNames)
+                            allMismatches.Add($"[{tab.NormalizedName}] {m}");
+                    }
+
+                    if (t < teamTabs.Count - 1)
+                        await Task.Delay(120, ct);
+                }
+
+                // Trả lại tab đầu tiên (đội trưởng) sau khi xong tất cả tài khoản phụ
+                try
+                {
+                    await SelectTabElementAsync(mainHwnd, teamTabs[0].Element, teamTabs[0].NormalizedName, CancellationToken.None);
+                }
+                catch { }
+
+                return new SettingVerifyResult(
+                    syncedAccs > 0,
+                    sumExpected,
+                    sumMatched,
+                    sumApplied,
+                    allMismatches,
+                    syncedAccs == 0 ? "Không đồng bộ được tài khoản nào trong team." : null,
+                    syncedAccs);
+            }
+        }
+
+        // Chế độ mặc định (hoặc chỉ có 1 tab): đồng bộ trên tài khoản hiện tại
+        return await SyncSingleAccountSettingAsync(mainHwnd, pid, standardSpecs, hpSpSpec, closeAfterSync, ct);
+    }
+
+    private static async Task<SettingVerifyResult> SyncSingleAccountSettingAsync(
+        IntPtr mainHwnd,
+        uint pid,
+        IReadOnlyList<SettingSyncItemSpec> standardSpecs,
+        HpSpSyncSpec? hpSpSpec,
+        bool closeAfterSync,
+        CancellationToken ct)
+    {
+        var (settingHwnd, isSeparate, openErr) = await OpenSettingAutoWindowAsync(mainHwnd, pid, ct);
+        if (settingHwnd == IntPtr.Zero)
+        {
+            return new SettingVerifyResult(false, standardSpecs.Count, 0, 0, [], openErr ?? "Không mở được Setting Tự Động.", 0);
+        }
+
+        try
+        {
+            await Task.Delay(150, ct);
+            var liveBoxes = await Task.Run(() => ScanSettingCheckBoxes(settingHwnd), ct);
+            if (liveBoxes.Count == 0)
+            {
+                return new SettingVerifyResult(true, standardSpecs.Count, 0, 0, [], "Không quét được danh sách CheckBox trong cửa sổ Setting Tự Động.", 0);
+            }
+
+            int appliedChanges = 0;
+
+            // Lượt 1: Áp dụng toàn bộ CheckBox tiêu chuẩn (Click thường / Shift+Click ngầm)
+            foreach (var spec in standardSpecs)
+            {
+                ct.ThrowIfCancellationRequested();
+                var match = MatchSettingCheckBox(liveBoxes, spec);
+                if (match is null)
+                    continue;
+
+                bool changed = await ApplySingleStandardCheckBoxAsync(settingHwnd, match, spec, ct);
+                if (changed)
+                    appliedChanges++;
+            }
+
+            // Áp dụng các ô HP/SP nếu người dùng có thay đổi giá trị
+            if (hpSpSpec is not null && hpSpSpec.HasAnyChange)
+            {
+                appliedChanges += await Task.Run(() => ApplyHpSpChanges(settingHwnd, hpSpSpec), ct);
+            }
+
+            // Chờ UI WPF cập nhật hoàn toàn rồi QUÉT LẠI ĐỂ SO SÁNH XÁC MINH
+            await Task.Delay(200, ct);
+            var verifyBoxes = await Task.Run(() => ScanSettingCheckBoxes(settingHwnd), ct);
+            var retryNeeded = new List<(UiaSettingCheckBoxInfo Live, SettingSyncItemSpec Spec)>();
+
+            foreach (var spec in standardSpecs)
+            {
+                var match = MatchSettingCheckBox(verifyBoxes, spec);
+                if (match is null)
+                    continue;
+
+                bool expectedOn = spec.TargetState is SettingCheckState.CheckedNormal or SettingCheckState.CheckedShift;
+                if (match.IsChecked != expectedOn)
+                    retryNeeded.Add((match, spec));
+            }
+
+            // Nếu có ô nào chưa khớp sau lượt 1 -> tự động bấm lại 1 lần nữa rồi xác minh lần cuối
+            if (retryNeeded.Count > 0)
+            {
+                DebugLogger.Warn($"[Setting Verify] PID={pid}: Phát hiện {retryNeeded.Count} ô chưa khớp tiêu chuẩn -> Tự động thử đồng bộ lại...");
+                foreach (var (live, spec) in retryNeeded)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    await ApplySingleStandardCheckBoxAsync(settingHwnd, live, spec, ct);
+                    appliedChanges++;
+                }
+
+                await Task.Delay(200, ct);
+                verifyBoxes = await Task.Run(() => ScanSettingCheckBoxes(settingHwnd), ct);
+            }
+
+            // Tổng hợp kết quả so sánh cuối cùng (CheckBox + HP/SP đã thay đổi)
+            int totalFound = 0;
+            int matched = 0;
+            var mismatched = new List<string>();
+
+            foreach (var spec in standardSpecs)
+            {
+                var match = MatchSettingCheckBox(verifyBoxes, spec);
+                if (match is null)
+                    continue;
+
+                totalFound++;
+                bool expectedOn = spec.TargetState is SettingCheckState.CheckedNormal or SettingCheckState.CheckedShift;
+                if (match.IsChecked == expectedOn)
+                {
+                    matched++;
+                }
+                else
+                {
+                    mismatched.Add($"{spec.NormalizedName} (Cần={(expectedOn ? "Bật" : "Tắt")}, Thực tế={(match.IsChecked ? "Bật" : "Tắt")})");
+                }
+            }
+
+            if (hpSpSpec is not null && hpSpSpec.HasAnyChange)
+            {
+                var verifyHpSp = await Task.Run(() => ReadHpSpValues(settingHwnd), ct);
+                VerifySingleHpSpField("SL mua HP", hpSpSpec.NewBuyHp, verifyHpSp.BuyHp, ref totalFound, ref matched, mismatched);
+                VerifySingleHpSpField("SL mua SP", hpSpSpec.NewBuySp, verifyHpSp.BuySp, ref totalFound, ref matched, mismatched);
+                VerifySingleHpSpField("Ngưỡng HP", hpSpSpec.NewThresholdHp, verifyHpSp.ThresholdHp, ref totalFound, ref matched, mismatched);
+                VerifySingleHpSpField("Ngưỡng SP", hpSpSpec.NewThresholdSp, verifyHpSp.ThresholdSp, ref totalFound, ref matched, mismatched);
+            }
+
+            return new SettingVerifyResult(true, totalFound, matched, appliedChanges, mismatched, null, 1);
+        }
+        finally
+        {
+            if (closeAfterSync)
+            {
+                try
+                {
+                    await CloseSettingWindowAsync(settingHwnd, isSeparate, CancellationToken.None);
+                }
+                catch { }
+            }
+        }
+    }
+
+    private static int ApplyHpSpChanges(IntPtr settingHwnd, HpSpSyncSpec spec)
+    {
+        int changed = 0;
+        var (buyHpEl, buySpEl, threshHpEl, threshSpEl) = FindHpSpEditElements(settingHwnd);
+
+        if (spec.NewBuyHp is not null && TrySetEditValue(buyHpEl, spec.NewBuyHp))
+            changed++;
+        if (spec.NewBuySp is not null && TrySetEditValue(buySpEl, spec.NewBuySp))
+            changed++;
+        if (spec.NewThresholdHp is not null && TrySetEditValue(threshHpEl, spec.NewThresholdHp))
+            changed++;
+        if (spec.NewThresholdSp is not null && TrySetEditValue(threshSpEl, spec.NewThresholdSp))
+            changed++;
+
+        return changed;
+    }
+
+    private static void VerifySingleHpSpField(
+        string label,
+        string? expectedVal,
+        string? actualVal,
+        ref int totalFound,
+        ref int matched,
+        List<string> mismatched)
+    {
+        if (expectedVal is null)
+            return;
+
+        totalFound++;
+        if (string.Equals(expectedVal.Trim(), actualVal?.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            matched++;
+        }
+        else
+        {
+            mismatched.Add($"{label} (Cần='{expectedVal}', Thực tế='{actualVal ?? "?"}')");
+        }
+    }
+
+    private static async Task<bool> ApplySingleStandardCheckBoxAsync(
+        IntPtr settingHwnd,
+        UiaSettingCheckBoxInfo liveBox,
+        SettingSyncItemSpec spec,
+        CancellationToken ct)
+    {
+        bool currentOn = TryReadToggleState(liveBox.Element) == ToggleState.On;
+        bool expectedOn = spec.TargetState is SettingCheckState.CheckedNormal or SettingCheckState.CheckedShift;
+        bool isShift = spec.TargetState is SettingCheckState.CheckedShift or SettingCheckState.UncheckedShift;
+
+        if (!isShift)
+        {
+            // Click thường (xanh dương / trống): chỉ bấm nếu trạng thái hiện tại khác tiêu chuẩn
+            if (currentOn == expectedOn)
+                return false;
+
+            await ToggleCheckBoxBackgroundAsync(settingHwnd, liveBox.Element, expectedOn, ct);
+            return true;
+        }
+
+        // Shift + Click (tick đỏ / viền đỏ): bắt buộc gửi Shift+Click ngầm để áp dụng cho cả đội hình!
+        // Nếu trạng thái hiện tại ĐÃ trùng với expectedOn, cần đảo tạm bằng Click thường trước
+        // để cú Shift+Click kế tiếp chuyển nó sang đúng expectedOn kèm kích hoạt đồng bộ cả đội!
+        if (currentOn == expectedOn)
+        {
+            await ToggleCheckBoxBackgroundAsync(settingHwnd, liveBox.Element, !expectedOn, ct);
+            await Task.Delay(50, ct);
+        }
+
+        var mirrorAction = new SettingMirrorAction(
+            "CheckBox",
+            spec.DisplayName,
+            spec.NormalizedName,
+            spec.AutomationId,
+            spec.OrdinalIndex,
+            IsShiftClick: true,
+            DesiredToggleState: expectedOn ? ToggleState.On : ToggleState.Off);
+
+        await Task.Run(() => ExecuteBackgroundShiftClick(settingHwnd, liveBox.Element, mirrorAction), ct);
+        await Task.Delay(50, ct);
+
+        // Nếu sau Shift+Click ngầm mà trạng thái vẫn chưa khớp expectedOn (vd: handler Shift+Click của Alla AI chỉ giữ nguyên ô hiện tại)
+        // thì đảm bảo trạng thái cuối cùng luôn đúng expectedOn!
+        bool afterOn = TryReadToggleState(liveBox.Element) == ToggleState.On;
+        if (afterOn != expectedOn)
+        {
+            await ToggleCheckBoxBackgroundAsync(settingHwnd, liveBox.Element, expectedOn, ct);
+        }
+
+        return true;
+    }
+
+    private static async Task ToggleCheckBoxBackgroundAsync(
+        IntPtr settingHwnd,
+        AutomationElement cbEl,
+        bool desiredOn,
+        CancellationToken ct)
+    {
+        try
+        {
+            if (cbEl.TryGetCurrentPattern(TogglePattern.Pattern, out object? togObj)
+                && togObj is TogglePattern tp)
+            {
+                bool cur = tp.Current.ToggleState == ToggleState.On;
+                if (cur != desiredOn)
+                {
+                    await Task.Run(() => tp.Toggle(), ct);
+                    await Task.Delay(45, ct);
+                }
+
+                if ((tp.Current.ToggleState == ToggleState.On) == desiredOn)
+                    return;
+            }
+        }
+        catch { }
+
+        await TryPostClickCheckBoxAsync(settingHwnd, cbEl, ct);
+        await Task.Delay(45, ct);
     }
 
     #endregion

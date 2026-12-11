@@ -1239,7 +1239,7 @@ public sealed class MainForm : Form
         // Ghi chú ngắn gọn
         _lblAllaHint = new Label
         {
-            Text = $"• 'Log All' {DefaultLogAllDelaySec}s/app | 'Đặc biệt': 5s→5s→60s | 'Setting': đồng bộ ngầm Click/Shift+Click | 'Shop': tự duyệt toàn bộ tab đội hình & tick 'Tự động mua Vé Dị Giới'.",
+            Text = $"• 'Log All' {DefaultLogAllDelaySec}s/app | 'Đặc biệt': 5s→5s→60s | 'Setting Tự Động': Click=Xanh, Shift+Click=Đỏ, xong tự bấm F2 | 'Shop': tự mua Vé Dị Giới.",
             AutoSize = true,
             MaximumSize = new Size(560, 0),
             ForeColor = ThemeColors.TextSecondary,
@@ -1584,7 +1584,7 @@ public sealed class MainForm : Form
     {
         int sec = CurrentLogAllDelaySec;
         _btnAllaLogAll.Text = $"Log All ({sec}s)";
-        _lblAllaHint.Text = $"• 'Log All' {sec}s/app | 'Đặc biệt': 5s→5s→60s | 'Setting': đồng bộ ngầm Click/Shift+Click | 'Shop': tự duyệt toàn bộ tab đội hình & tick 'Tự động mua Vé Dị Giới'.";
+        _lblAllaHint.Text = $"• 'Log All' {sec}s/app | 'Đặc biệt': 5s→5s→60s | 'Setting Tự Động': Click=Xanh, Shift+Click=Đỏ, xong tự bấm F2 | 'Shop': tự mua Vé Dị Giới.";
         _lblScheduleFlowSummary.Text = $"Quy trình: 1. Dừng Train → Chờ 1p → 2. Dis All → 3. Tải Config Bank → 4. Log All ({sec}s/app) [+ 5. Đặc biệt nếu mốc có chọn]";
     }
 
@@ -3488,25 +3488,27 @@ public sealed class MainForm : Form
         await _mirrorService.StartAllMenuSessionAsync(targets);
     }
 
-    private async Task ToggleSettingAutoMirrorAsync()
+    private Task ToggleSettingAutoMirrorAsync()
     {
-        if (_mirrorService.CurrentMode == ActiveMirrorMode.SettingAuto)
-        {
-            _mirrorService.StopActiveSession(silent: false, customMessage: "Đã dừng đồng bộ 'Setting Tự Động'.");
-            return;
-        }
-
         if (!EnsureControllingActive())
-            return;
+            return Task.CompletedTask;
 
         var targets = GetControlledWindows();
         if (targets.Count == 0)
         {
             SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để mở 'Setting Tự Động'.", ThemeColors.Warning);
-            return;
+            return Task.CompletedTask;
         }
 
-        await _mirrorService.StartSettingAutoSessionAsync(targets);
+        _mirrorService.StopActiveSession(silent: true);
+
+        using var dlg = new SettingAutoSyncForm(
+            targets,
+            () => (int)_numWindowDelayMs.Value,
+            (msg, col) => SetStatus(msg, col));
+
+        dlg.ShowDialog(this);
+        return Task.CompletedTask;
     }
 
     private void OnMirrorModeChanged(ActiveMirrorMode mode)
