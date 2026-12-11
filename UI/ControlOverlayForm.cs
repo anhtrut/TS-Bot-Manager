@@ -4,7 +4,8 @@ namespace BotManager.UI;
 
 /// <summary>
 /// Nhãn nổi màu xanh "● Đang điều khiển" gắn trực tiếp lên thanh tiêu đề của cửa sổ ứng dụng bị điều khiển.
-/// Không nhận focus, không chặn chuột (click-through) và tự ẩn khi cửa sổ đích bị che hoặc thu nhỏ.
+/// KHÔNG dùng TopMost để không bao giờ gây nhiễu Z-Order hay đè lên ứng dụng khác / Bot Manager;
+/// tự động ẩn ngay khi vùng gắn nhãn bị bất kỳ cửa sổ nào khác che khuất.
 /// </summary>
 public sealed class ControlOverlayForm : Form
 {
@@ -31,7 +32,7 @@ public sealed class ControlOverlayForm : Form
         BackColor = ThemeColors.Success;
         ForeColor = Color.White;
         Size = new Size(134, 22);
-        TopMost = true;
+        TopMost = false;
 
         var lbl = new Label
         {
@@ -75,9 +76,15 @@ public sealed class ControlOverlayForm : Form
         if (!IsHandleCreated)
             CreateHandle();
 
+        // Đặt nhãn ngay phía trên TargetHwnd nhưng vẫn nằm trong tầng Z-Order thường (KHÔNG dùng HWND_TOPMOST)
+        IntPtr prevAboveTarget = FindNonTopMostPrevWindow(TargetHwnd, Handle);
+        IntPtr insertAfter = prevAboveTarget != IntPtr.Zero ? prevAboveTarget : Services.WindowController.BotManagerAnchorHwnd;
+        if (insertAfter == IntPtr.Zero || !User32.IsWindow(insertAfter) || User32.HasTopMostStyle(insertAfter))
+            insertAfter = User32.HWND_NOTOPMOST;
+
         User32.SetWindowPos(
             Handle,
-            User32.HWND_TOPMOST,
+            insertAfter,
             x,
             y,
             Width,
@@ -85,6 +92,23 @@ public sealed class ControlOverlayForm : Form
             User32.SWP_NOACTIVATE | User32.SWP_SHOWWINDOW);
 
         return true;
+    }
+
+    private static IntPtr FindNonTopMostPrevWindow(IntPtr targetHwnd, IntPtr selfHwnd)
+    {
+        IntPtr prev = User32.GetWindow(targetHwnd, User32.GW_HWNDPREV);
+        int guard = 0;
+        while (prev != IntPtr.Zero && guard++ < 60)
+        {
+            if (prev != selfHwnd && User32.IsWindow(prev))
+            {
+                if (User32.HasTopMostStyle(prev))
+                    return IntPtr.Zero;
+                return prev;
+            }
+            prev = User32.GetWindow(prev, User32.GW_HWNDPREV);
+        }
+        return IntPtr.Zero;
     }
 
     private void HideOverlay()
@@ -95,24 +119,21 @@ public sealed class ControlOverlayForm : Form
 
     private bool IsCoveredByOtherWindow(Rectangle badgeRect, HashSet<IntPtr> ownOverlayHandles)
     {
-        IntPtr prev = User32.GetWindow(TargetHwnd, User32.GW_HWNDPREV);
-        int guard = 0;
-        while (prev != IntPtr.Zero && guard++ < 80)
+        // Kiểm tra siêu nhanh bằng WindowFromPoint tại 3 điểm của nhãn (do nhãn có WS_EX_TRANSPARENT nên WindowFromPoint xuyên thẳng qua nhãn!)
+        int midY = badgeRect.Top + badgeRect.Height / 2;
+        int[] sampleXs = [badgeRect.Left + 6, badgeRect.Left + badgeRect.Width / 2, badgeRect.Right - 6];
+        foreach (int sx in sampleXs)
         {
-            if (!ownOverlayHandles.Contains(prev)
-                && User32.IsWindowVisible(prev)
-                && !User32.IsIconic(prev)
-                && !User32.IsWindowCloaked(prev)
-                && User32.GetWindowRect(prev, out var otherRc))
-            {
-                var otherRect = Rectangle.FromLTRB(otherRc.Left, otherRc.Top, otherRc.Right, otherRc.Bottom);
-                if (otherRect.Width > 0 && otherRect.Height > 0 && otherRect.IntersectsWith(badgeRect))
-                {
-                    return true;
-                }
-            }
+            IntPtr hit = User32.WindowFromPoint(new User32.POINT { X = sx, Y = midY });
+            if (hit == IntPtr.Zero)
+                continue;
 
-            prev = User32.GetWindow(prev, User32.GW_HWNDPREV);
+            IntPtr rootHit = User32.GetAncestor(hit, User32.GA_ROOT);
+            if (rootHit == IntPtr.Zero)
+                rootHit = hit;
+
+            if (rootHit != TargetHwnd && !ownOverlayHandles.Contains(rootHit))
+                return true;
         }
 
         return false;

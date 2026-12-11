@@ -49,8 +49,14 @@ public sealed class MainForm : Form
     // Header update & Chống BAN IP controls
     private Button _btnCheckUpdate = null!;
     private Label _lblUpdateNotice = null!;
+    private Label _lblMaintenanceCaption = null!;
     private Label _lblThursdayCountdown = null!;
     private ShimmerHeaderButton _btnAntiBanIp = null!;
+
+    // 3 khu vực chính có thể thu nhỏ & quét vệt xanh hướng dẫn khi mở app
+    private SectionCard _cardSection1 = null!;
+    private SectionCard _cardSection2 = null!;
+    private SectionCard _cardSection3 = null!;
 
     // Khu vực 1: Khởi chạy ứng dụng
     private TextBox _txtExePath = null!;
@@ -99,6 +105,7 @@ public sealed class MainForm : Form
     private Button _btnAllaScriptTrain = null!;
     private Button _btnAllaQuickSaveF2 = null!;
     private Button _btnAllaShop = null!;
+    private Button _btnAllaCheckLo = null!;
     private ContextMenuStrip _flowContextMenu = null!;
 
     // Khu vực 3: Tự động Thay Team theo lịch trình (Chế độ Luân phiên)
@@ -129,6 +136,7 @@ public sealed class MainForm : Form
 
         Shown += async (_, _) =>
         {
+            WindowController.BotManagerAnchorHwnd = Handle;
             DebugLogger.Info($"Khởi động Bot Manager {AppVersion} | OS={Environment.OSVersion} | Admin={IsRunningAsAdministrator()} | BaseDir={AppContext.BaseDirectory}");
             RefreshProcessGrid();
             TryLoadSavedConfigBankPath();
@@ -137,12 +145,16 @@ public sealed class MainForm : Form
             _maintenanceTimer.Start();
             // Mặc định Chống BAN IP đang bật -> chạy animation quét vệt sáng trắng-xanh nhạt 5 giây khi mở app
             _btnAntiBanIp.StartShimmer(5.0);
+            // Quét vệt xanh ngang tiêu đề các khu vực theo thứ tự 1 -> 2 -> 3 khi mở app lần đầu
+            _ = RunStartupSectionGuideSweepAsync();
             _ = CheckUpdateSilentlyOnStartupAsync();
             if (!TryLoadSavedExePath())
             {
                 await StartAutoFindExeAsync();
             }
         };
+
+        Activated += (_, _) => EnsureControlledWindowsBelowBotManager();
 
         FormClosing += (_, _) =>
         {
@@ -279,6 +291,15 @@ public sealed class MainForm : Form
             Padding = new Padding(8, 3, 8, 3)
         };
 
+        _lblMaintenanceCaption = new Label
+        {
+            Text = "VTC Bảo trì sau:",
+            AutoSize = true,
+            BackColor = Color.Transparent,
+            ForeColor = Color.FromArgb(219, 234, 254),
+            Font = new Font("Segoe UI", 7.25f, FontStyle.Regular)
+        };
+
         _lblThursdayCountdown = new Label
         {
             Text = string.Empty,
@@ -306,6 +327,7 @@ public sealed class MainForm : Form
         header.Controls.Add(lblVersion);
         header.Controls.Add(_btnCheckUpdate);
         header.Controls.Add(_lblUpdateNotice);
+        header.Controls.Add(_lblMaintenanceCaption);
         header.Controls.Add(_lblThursdayCountdown);
         header.Controls.Add(_btnAntiBanIp);
 
@@ -320,21 +342,60 @@ public sealed class MainForm : Form
             x += _btnCheckUpdate.Width + 8;
             _lblUpdateNotice.Location = new Point(x, (header.Height - _lblUpdateNotice.Height) / 2);
 
-            // Bên phải cùng hàng: [Bộ đếm đến 09:45 Thứ 5] [Nút Chống BAN IP]
-            int rightX = header.Width - 16;
-            rightX -= _btnAntiBanIp.Width;
-            _btnAntiBanIp.Location = new Point(rightX, (header.Height - _btnAntiBanIp.Height) / 2);
+            // Bên phải cùng hàng: [VTC Bảo trì sau: / Bộ đếm đến 09:45 Thứ 5] [Nút Chống BAN IP]
+            int rightEdge = header.Width - 16;
+            rightEdge -= _btnAntiBanIp.Width;
+            _btnAntiBanIp.Location = new Point(rightEdge, (header.Height - _btnAntiBanIp.Height) / 2);
 
-            rightX -= 10 + _lblThursdayCountdown.Width;
-            _lblThursdayCountdown.Location = new Point(Math.Max(x + 8, rightX), (header.Height - _lblThursdayCountdown.Height) / 2);
+            int textRight = rightEdge - 12;
+            if (_lblMaintenanceCaption.Visible)
+            {
+                int totalTextH = _lblMaintenanceCaption.Height + _lblThursdayCountdown.Height - 1;
+                int topY = Math.Max(3, (header.Height - totalTextH) / 2);
+
+                int capX = Math.Max(x + 8, textRight - _lblMaintenanceCaption.Width);
+                int cntX = Math.Max(x + 8, textRight - _lblThursdayCountdown.Width);
+                _lblMaintenanceCaption.Location = new Point(capX, topY);
+                _lblThursdayCountdown.Location = new Point(cntX, topY + _lblMaintenanceCaption.Height - 1);
+            }
+            else
+            {
+                int cntX = Math.Max(x + 8, textRight - _lblThursdayCountdown.Width);
+                _lblThursdayCountdown.Location = new Point(cntX, (header.Height - _lblThursdayCountdown.Height) / 2);
+            }
         }
 
         header.Layout += (_, _) => LayoutHeaderItems();
         header.Resize += (_, _) => LayoutHeaderItems();
         _lblUpdateNotice.TextChanged += (_, _) => LayoutHeaderItems();
+        _lblMaintenanceCaption.VisibleChanged += (_, _) => LayoutHeaderItems();
         _lblThursdayCountdown.TextChanged += (_, _) => LayoutHeaderItems();
         _btnAntiBanIp.TextChanged += (_, _) => LayoutHeaderItems();
         return header;
+    }
+
+    /// <summary>
+    /// Hiệu ứng vệt xanh quét ngang tiêu đề lần lượt qua Khu vực 1 -> 2 -> 3 khi mở app lần đầu.
+    /// </summary>
+    private async Task RunStartupSectionGuideSweepAsync()
+    {
+        try
+        {
+            await Task.Delay(260);
+            if (IsDisposed) return;
+            await _cardSection1.PlayHeaderSweepAsync(1000);
+
+            if (IsDisposed) return;
+            await Task.Delay(120);
+            if (IsDisposed) return;
+            await _cardSection2.PlayHeaderSweepAsync(1000);
+
+            if (IsDisposed) return;
+            await Task.Delay(120);
+            if (IsDisposed) return;
+            await _cardSection3.PlayHeaderSweepAsync(1000);
+        }
+        catch { }
     }
 
     private Panel BuildStatusBar()
@@ -385,12 +446,14 @@ public sealed class MainForm : Form
             Padding = new Padding(12, 0, 12, 8)
         };
 
-        var card = new SectionCard("3. TỰ ĐỘNG THAY TEAM THEO LỊCH TRÌNH", ThemeColors.Primary)
+        // Khu vực 3 mặc định luôn thu nhỏ khi mở ứng dụng
+        _cardSection3 = new SectionCard("3. TỰ ĐỘNG THAY TEAM THEO LỊCH TRÌNH", ThemeColors.Primary, fillBody: false, collapsible: true, startCollapsed: true)
         {
             Dock = DockStyle.Top,
             AutoSize = true,
             Margin = new Padding(0)
         };
+        var card = _cardSection3;
 
         var rotLayout = new TableLayoutPanel
         {
@@ -574,11 +637,12 @@ public sealed class MainForm : Form
 
     private SectionCard BuildCombinedLaunchAndProcessSection()
     {
-        var card = new SectionCard("1. KHỞI CHẠY & CHỌN TIẾN TRÌNH ĐIỀU KHIỂN", ThemeColors.Primary, fillBody: true)
+        _cardSection1 = new SectionCard("1. CHỌN TIẾN TRÌNH ĐIỀU KHIỂN", ThemeColors.Primary, fillBody: true, collapsible: true)
         {
             Dock = DockStyle.Fill,
             Margin = new Padding(0)
         };
+        var card = _cardSection1;
 
         // PHẦN TRÊN: Khởi chạy ứng dụng gọn nhẹ
         var launchLayout = new TableLayoutPanel
@@ -799,11 +863,12 @@ public sealed class MainForm : Form
 
     private SectionCard BuildWindowControlSection()
     {
-        var card = new SectionCard("2. ĐIỀU KHIỂN BOT", ThemeColors.Primary, fillBody: true)
+        _cardSection2 = new SectionCard("2. ĐIỀU KHIỂN BOT", ThemeColors.Primary, fillBody: true, collapsible: true)
         {
             Dock = DockStyle.Fill,
             Margin = new Padding(0)
         };
+        var card = _cardSection2;
         card.Body.AutoScroll = true;
 
         // VÙNG A: Cài đặt Delay giữa các tiến trình & Log All (giây)
@@ -910,30 +975,15 @@ public sealed class MainForm : Form
             BackColor = Color.White,
             Padding = new Padding(0, 2, 0, 2)
         };
-        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
-        // Hàng 1: Log All | Dis All | Chạy Train | Dừng Train
-        var mainButtonsGrid = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 38,
-            ColumnCount = 4,
-            Margin = new Padding(0, 2, 0, 6)
-        };
-        mainButtonsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28));
-        mainButtonsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24));
-        mainButtonsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24));
-        mainButtonsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24));
+        // Hàng 1 (4 cột bằng nhau 25%): Log All | Dis All | Chạy Train | Dừng Train
+        var mainButtonsGrid = CreateEqualButtonRowGrid(columnCount: 4, rowHeight: 40);
 
         _btnAllaLogAll = MakeCoreAllaButton("Log All", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
         _btnAllaDisAll = MakeCoreAllaButton("Dis All", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
         _btnAllaStartTrain = MakeCoreAllaButton("Chạy Train", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
         _btnAllaStopTrain = MakeCoreAllaButton("Dừng Train", Color.FromArgb(254, 242, 242), ThemeColors.Danger);
-
-        _btnAllaLogAll.Margin = new Padding(0, 0, 4, 0);
-        _btnAllaDisAll.Margin = new Padding(2, 0, 4, 0);
-        _btnAllaStartTrain.Margin = new Padding(2, 0, 4, 0);
-        _btnAllaStopTrain.Margin = new Padding(2, 0, 0, 0);
 
         mainButtonsGrid.Controls.Add(_btnAllaLogAll, 0, 0);
         mainButtonsGrid.Controls.Add(_btnAllaDisAll, 1, 0);
@@ -941,67 +991,36 @@ public sealed class MainForm : Form
         mainButtonsGrid.Controls.Add(_btnAllaStopTrain, 3, 0);
         panel.Controls.Add(mainButtonsGrid, 0, 0);
 
-        // Hàng 2: Tải Config Bank | Đặc biệt | Lưu (F2) | Shop
-        var secondRowGrid = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 33,
-            ColumnCount = 4,
-            Margin = new Padding(0, 0, 0, 6)
-        };
-        secondRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32));
-        secondRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 23));
-        secondRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24));
-        secondRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 21));
+        // Hàng 2 (5 cột bằng nhau 20%): Tải Config Bank | Đặc biệt | Lưu (F2) | Shop | Check Lò
+        var secondRowGrid = CreateEqualButtonRowGrid(columnCount: 5, rowHeight: 40);
 
-        _btnAllaLoadConfig = ButtonStyler.CreatePrimary("Tải Config Bank", 31);
-        _btnAllaLoadConfig.Dock = DockStyle.Fill;
-        _btnAllaLoadConfig.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
-        _btnAllaLoadConfig.Margin = new Padding(0, 0, 4, 0);
+        _btnAllaLoadConfig = MakeCoreAllaButton(
+            "Tải Config Bank",
+            ThemeColors.Primary,
+            Color.White,
+            borderColor: ThemeColors.Primary,
+            hoverColor: ThemeColors.PrimaryHover);
 
         _btnAllaSpecial = MakeCoreAllaButton("Đặc biệt", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
-        _btnAllaSpecial.Margin = new Padding(2, 0, 4, 0);
-
         _btnAllaQuickSaveF2 = MakeCoreAllaButton("Lưu (F2)", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
-        _btnAllaQuickSaveF2.Margin = new Padding(2, 0, 4, 0);
-
         _btnAllaShop = MakeCoreAllaButton("Shop", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
-        _btnAllaShop.Margin = new Padding(2, 0, 0, 0);
+        _btnAllaCheckLo = MakeCoreAllaButton("Check Lò", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
 
         secondRowGrid.Controls.Add(_btnAllaLoadConfig, 0, 0);
         secondRowGrid.Controls.Add(_btnAllaSpecial, 1, 0);
         secondRowGrid.Controls.Add(_btnAllaQuickSaveF2, 2, 0);
         secondRowGrid.Controls.Add(_btnAllaShop, 3, 0);
+        secondRowGrid.Controls.Add(_btnAllaCheckLo, 4, 0);
         panel.Controls.Add(secondRowGrid, 0, 1);
 
-        // Hàng 3: Tất cả | Flow | Tiện ích | Setting Tự Động | Script Train
-        var thirdRowGrid = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            Height = 32,
-            ColumnCount = 5,
-            Margin = new Padding(0)
-        };
-        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 17));
-        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 15));
-        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 18));
-        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 27));
-        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 23));
+        // Hàng 3 (5 cột bằng nhau 20% thẳng hàng cột với Hàng 2): Tất cả | Flow | Tiện ích | Setting Tự Động | Script Train
+        var thirdRowGrid = CreateEqualButtonRowGrid(columnCount: 5, rowHeight: 40);
 
         _btnAllaAllMenu = MakeCoreAllaButton("Tất cả", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
-        _btnAllaAllMenu.Margin = new Padding(0, 0, 4, 0);
-
         _btnAllaFlow = MakeCoreAllaButton("Flow", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
-        _btnAllaFlow.Margin = new Padding(2, 0, 4, 0);
-
         _btnAllaTienIch = MakeCoreAllaButton("Tiện ích", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
-        _btnAllaTienIch.Margin = new Padding(2, 0, 4, 0);
-
         _btnAllaSettingAuto = MakeCoreAllaButton("Setting Tự Động", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
-        _btnAllaSettingAuto.Margin = new Padding(2, 0, 4, 0);
-
         _btnAllaScriptTrain = MakeCoreAllaButton("Script Train", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
-        _btnAllaScriptTrain.Margin = new Padding(2, 0, 0, 0);
 
         BuildFlowContextMenu();
 
@@ -1015,21 +1034,50 @@ public sealed class MainForm : Form
         return panel;
     }
 
-    private static Button MakeCoreAllaButton(string text, Color backColor, Color foreColor)
+    private static TableLayoutPanel CreateEqualButtonRowGrid(int columnCount, int rowHeight)
+    {
+        var grid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = rowHeight,
+            ColumnCount = columnCount,
+            RowCount = 1,
+            Margin = new Padding(0)
+        };
+
+        float pct = 100f / columnCount;
+        for (int i = 0; i < columnCount; i++)
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, pct));
+
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        return grid;
+    }
+
+    private static Button MakeCoreAllaButton(
+        string text,
+        Color backColor,
+        Color foreColor,
+        Color? borderColor = null,
+        Color? hoverColor = null)
     {
         var btn = new Button
         {
             Text = text,
             Dock = DockStyle.Fill,
+            Margin = new Padding(3),
+            Padding = new Padding(2, 0, 2, 0),
+            TextAlign = ContentAlignment.MiddleCenter,
             BackColor = backColor,
             ForeColor = foreColor,
             FlatStyle = FlatStyle.Flat,
             Cursor = Cursors.Hand,
-            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
             UseVisualStyleBackColor = false
         };
         btn.FlatAppearance.BorderSize = 1;
-        btn.FlatAppearance.BorderColor = ThemeColors.Border;
+        btn.FlatAppearance.BorderColor = borderColor ?? ThemeColors.Border;
+        if (hoverColor.HasValue)
+            btn.FlatAppearance.MouseOverBackColor = hoverColor.Value;
         return btn;
     }
 
@@ -1133,6 +1181,7 @@ public sealed class MainForm : Form
         _btnAllaScriptTrain.Click += (_, _) => OpenScriptTrainSyncDialog();
         _btnAllaQuickSaveF2.Click += async (_, _) => await ExecuteQuickSaveF2Async();
         _btnAllaShop.Click += async (_, _) => await ExecuteShopAutoTicketAsync();
+        _btnAllaCheckLo.Click += (_, _) => OpenCheckLoDialog();
 
         _btnBrowseConfigBank.Click += (_, _) => BrowseConfigBankFolder();
         _txtConfigBankDir.DragEnter += (_, e) =>
@@ -1273,6 +1322,7 @@ public sealed class MainForm : Form
 
         if (inDangerWindow)
         {
+            _lblMaintenanceCaption.Visible = false;
             _lblThursdayCountdown.Text = "VTC đang bảo trì (09:46 - 12:00)";
             _lblThursdayCountdown.ForeColor = Color.FromArgb(254, 240, 138);
 
@@ -1310,6 +1360,7 @@ public sealed class MainForm : Form
             else
                 countdownText = "< 1 phút";
 
+            _lblMaintenanceCaption.Visible = true;
             _lblThursdayCountdown.Text = countdownText;
             _lblThursdayCountdown.ForeColor = Color.White;
 
@@ -1317,7 +1368,7 @@ public sealed class MainForm : Form
             {
                 _wasInMaintenanceWindow = false;
                 _btnAllaLogAll.Text = "Log All";
-                _btnAllaLogAll.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+                _btnAllaLogAll.Font = new Font("Segoe UI", 8.25f, FontStyle.Bold);
                 _btnAllaLogAll.BackColor = ThemeColors.SecondaryBtnBg;
                 _btnAllaLogAll.ForeColor = ThemeColors.TextPrimary;
                 _btnAllaLogAll.FlatAppearance.BorderColor = ThemeColors.Border;
@@ -1894,6 +1945,7 @@ public sealed class MainForm : Form
         _btnToggleControl.BackColor = ThemeColors.Danger;
         _btnToggleControl.FlatAppearance.MouseOverBackColor = Color.FromArgb(185, 28, 28);
 
+        EnsureControlledWindowsBelowBotManager();
         SyncOverlaysWithControlledWindows();
         _overlayTimer.Start();
 
@@ -1956,6 +2008,23 @@ public sealed class MainForm : Form
     {
         if (!_isControlling || _overlays.Count == 0)
             return;
+
+        // Giữ nghiêm ngặt trật tự Z-Order: [Ứng dụng khác / YouTube] > [Bot Manager] > [Các tiến trình Alla AI đang điều khiển]
+        if (IsHandleCreated
+            && Volatile.Read(ref UiAutomationHelper.SuppressZOrderGuardCount) == 0
+            && _mirrorService.CurrentMode == ActiveMirrorMode.None)
+        {
+            IntPtr anchor = Handle;
+            foreach (IntPtr targetHwnd in _overlays.Keys)
+            {
+                if (Native.User32.IsWindow(targetHwnd)
+                    && !Native.User32.IsIconic(targetHwnd)
+                    && Native.User32.IsWindowAbove(targetHwnd, anchor))
+                {
+                    Native.User32.PlaceWindowBelow(targetHwnd, anchor);
+                }
+            }
+        }
 
         var ownHandles = _overlays.Values
             .Where(o => o.IsHandleCreated)
@@ -3154,6 +3223,7 @@ public sealed class MainForm : Form
             (msg, col) => SetStatus(msg, col));
 
         dlg.ShowDialog(this);
+        EnsureControlledWindowsBelowBotManager();
         return Task.CompletedTask;
     }
 
@@ -3190,6 +3260,7 @@ public sealed class MainForm : Form
                 _btnAllaSettingAuto.ForeColor = ThemeColors.TextPrimary;
 
                 ToggleAllaButtons(true);
+                EnsureControlledWindowsBelowBotManager();
                 break;
         }
     }
@@ -3347,8 +3418,8 @@ public sealed class MainForm : Form
 
                 if (Native.User32.IsIconic(target.Hwnd))
                 {
-                    Native.User32.ShowWindow(target.Hwnd, Native.User32.SW_RESTORE);
-                    await Task.Delay(120, ct);
+                    Native.User32.RestoreWindowSilentlyBelow(target.Hwnd, Handle);
+                    await Task.Delay(110, ct);
                 }
 
                 SetStatus($"[Shop] Tiến trình [{p + 1}/{targets.Count}] PID {target.ProcessId}: Đang quét các tab đội hình...", ThemeColors.Primary);
@@ -3631,6 +3702,7 @@ public sealed class MainForm : Form
             (msg, col) => SetStatus(msg, col));
 
         dlg.ShowDialog(this);
+        EnsureControlledWindowsBelowBotManager();
     }
 
     private void OpenTienIchSyncDialog()
@@ -3653,6 +3725,54 @@ public sealed class MainForm : Form
             (msg, col) => SetStatus(msg, col));
 
         dlg.ShowDialog(this);
+        EnsureControlledWindowsBelowBotManager();
+    }
+
+    private void OpenCheckLoDialog()
+    {
+        if (!EnsureControllingActive())
+            return;
+
+        var targets = GetControlledWindows();
+        if (targets.Count == 0)
+        {
+            SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để mở 'Check Lò'.", ThemeColors.Warning);
+            return;
+        }
+
+        _mirrorService.StopActiveSession(silent: true);
+
+        using var dlg = new CheckLoForm(
+            targets,
+            () => (int)_numWindowDelayMs.Value,
+            (msg, col) => SetStatus(msg, col));
+
+        dlg.ShowDialog(this);
+        EnsureControlledWindowsBelowBotManager();
+    }
+
+    /// <summary>
+    /// Đảm bảo tất cả các tiến trình Alla AI đang điều khiển luôn nằm phía dưới Bot Manager
+    /// (không bật TopMost trên Bot Manager để các ứng dụng khác như YouTube luôn nằm trên Bot Manager).
+    /// </summary>
+    private void EnsureControlledWindowsBelowBotManager()
+    {
+        if (IsDisposed || !IsHandleCreated)
+            return;
+
+        var controlled = GetControlledWindows();
+        if (controlled.Count == 0)
+            return;
+
+        IntPtr anchor = Handle;
+        foreach (var win in controlled)
+        {
+            if (Native.User32.IsWindow(win.Hwnd) && !Native.User32.IsIconic(win.Hwnd))
+            {
+                Native.User32.PlaceWindowBelow(win.Hwnd, anchor);
+                anchor = win.Hwnd;
+            }
+        }
     }
 
     private void ToggleAllaButtons(bool enabled)
@@ -3670,6 +3790,7 @@ public sealed class MainForm : Form
         _btnAllaScriptTrain.Enabled = enabled;
         _btnAllaQuickSaveF2.Enabled = enabled;
         _btnAllaShop.Enabled = enabled;
+        _btnAllaCheckLo.Enabled = enabled;
     }
 
     private async Task CheckUpdateSilentlyOnStartupAsync()

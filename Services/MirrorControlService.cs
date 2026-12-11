@@ -267,8 +267,6 @@ public sealed class MirrorControlService : IDisposable
                     await Task.Delay(delayMs, ct);
             }
 
-            UiAutomationHelper.BringWindowForeground(master.Hwnd);
-
             int totalAll = slaves.Count + 1;
             if (failed == 0)
             {

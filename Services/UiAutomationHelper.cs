@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Automation;
+using BotManager.Models;
 using BotManager.Native;
 
 namespace BotManager.Services;
@@ -170,6 +171,8 @@ public sealed record TienIchWindowResult(
 /// </summary>
 public static class UiAutomationHelper
 {
+    /// <summary>Tạm khóa Z-Order guard trong tích tắc (~60ms) khi đang thực hiện click xuyên lớp trong suốt.</summary>
+    public static int SuppressZOrderGuardCount;
     public static List<UiaButtonMatch> ScanWindowButtons(IntPtr windowHwnd)
     {
         var results = new List<UiaButtonMatch>();
@@ -669,8 +672,8 @@ public static class UiAutomationHelper
 
         if (User32.IsIconic(targetHwnd))
         {
-            User32.ShowWindow(targetHwnd, User32.SW_RESTORE);
-            await Task.Delay(120, ct);
+            User32.RestoreWindowSilentlyBelow(targetHwnd, WindowController.BotManagerAnchorHwnd);
+            await Task.Delay(110, ct);
         }
 
         if (bringToFrontFirst)
@@ -683,16 +686,19 @@ public static class UiAutomationHelper
         if (btn is null)
             return ([], $"Không tìm thấy nút '{buttonText}' trên cửa sổ Alla AI.");
 
-        // Lần 1: Kích hoạt bằng UIA InvokePattern
+        // Lần 1: Kích hoạt bằng UIA InvokePattern (hoàn toàn chạy ngầm)
         await ActivateButtonAsync(targetHwnd, btn, ControlClickMethod.UiAutomationInvoke, fireAndForgetForModalDialog: true, ct);
 
         var items = await WaitForMenuItemsAsync(targetPid, targetHwnd, timeoutMs: 700, ct);
         if (items.Count > 0)
             return (items, null);
 
-        // Lần 2: WPF ContextMenu đôi khi yêu cầu cửa sổ đang foreground + click chuột vào nút
-        BringWindowForeground(targetHwnd);
-        await Task.Delay(100, ct);
+        // Lần 2: Thử lại ở chế độ nền (CHỈ đưa lên trước nếu bringToFrontFirst == true; tuyệt đối không đè lên ứng dụng khác khi chạy ngầm!)
+        if (bringToFrontFirst)
+        {
+            BringWindowForeground(targetHwnd);
+            await Task.Delay(90, ct);
+        }
 
         btn = await Task.Run(() => FindBestButton(targetHwnd, buttonText, out _), ct);
         if (btn is not null)
@@ -1163,8 +1169,8 @@ public static class UiAutomationHelper
 
         if (User32.IsIconic(mainHwnd))
         {
-            User32.ShowWindow(mainHwnd, User32.SW_RESTORE);
-            await Task.Delay(120, ct);
+            User32.RestoreWindowSilentlyBelow(mainHwnd, WindowController.BotManagerAnchorHwnd);
+            await Task.Delay(110, ct);
         }
 
         // 1. Kiểm tra xem cửa sổ Setting Tự Động đã mở sẵn chưa
@@ -2399,8 +2405,8 @@ public static class UiAutomationHelper
 
         if (User32.IsIconic(mainHwnd))
         {
-            User32.ShowWindow(mainHwnd, User32.SW_RESTORE);
-            await Task.Delay(120, ct);
+            User32.RestoreWindowSilentlyBelow(mainHwnd, WindowController.BotManagerAnchorHwnd);
+            await Task.Delay(110, ct);
         }
 
         // Nếu người dùng chọn đồng bộ cả tài khoản phụ -> duyệt toàn bộ các tab thành viên trong team
@@ -2736,8 +2742,8 @@ public static class UiAutomationHelper
 
         if (User32.IsIconic(mainHwnd))
         {
-            User32.ShowWindow(mainHwnd, User32.SW_RESTORE);
-            await Task.Delay(120, ct);
+            User32.RestoreWindowSilentlyBelow(mainHwnd, WindowController.BotManagerAnchorHwnd);
+            await Task.Delay(110, ct);
         }
 
         var (topOk, _, topErr) = await SelectTabOrClickAsync(mainHwnd, "Script Train và Quest", ct);
@@ -3685,8 +3691,8 @@ public static class UiAutomationHelper
 
         if (User32.IsIconic(mainHwnd))
         {
-            User32.ShowWindow(mainHwnd, User32.SW_RESTORE);
-            await Task.Delay(120, ct);
+            User32.RestoreWindowSilentlyBelow(mainHwnd, WindowController.BotManagerAnchorHwnd);
+            await Task.Delay(110, ct);
         }
 
         bool checkInventoryThreshold = IsExpandInventory5SlotsAction(action);
@@ -3891,6 +3897,1550 @@ public static class UiAutomationHelper
         }
 
         return null;
+    }
+
+    #endregion
+
+    #region Check Lò (Shop -> Lò thường / Lò hoàng kim, Thùng đồ -> Bảng, Tự mua Double-Click không chiếm chuột)
+
+    private static readonly System.Text.RegularExpressions.Regex FurnaceBracketIdRegex =
+        new(@"\[(\d{3,8})\]", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static readonly System.Text.RegularExpressions.Regex PureDigitsIdRegex =
+        new(@"^\d{3,8}$", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static readonly System.Text.RegularExpressions.Regex PriceTextRegex =
+        new(@"^[\d,\.]+$", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// Chọn chính xác một TabItem (ưu tiên tab đang hiển thị trên màn hình) mà không nhầm sang Button cùng tên.
+    /// </summary>
+    public static async Task<(bool Ok, string MethodUsed, string? Error)> SelectTabItemOnlyAsync(
+        IntPtr windowHwnd,
+        string targetText,
+        CancellationToken ct)
+    {
+        if (!User32.IsWindow(windowHwnd))
+            return (false, "UIA", "Cửa sổ không còn tồn tại.");
+
+        string targetNorm = ProcessWindowScanner.NormalizeControlText(targetText);
+
+        var (matchedEl, matchedName) = await Task.Run(() =>
+        {
+            AutomationElement? root = AutomationElement.FromHandle(windowHwnd);
+            if (root is null)
+                return ((AutomationElement?)null, string.Empty);
+
+            var tabCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem);
+            var tabs = root.FindAll(TreeScope.Descendants, tabCond);
+
+            AutomationElement? exactVisible = null;
+            string exactVisibleName = string.Empty;
+            AutomationElement? exactAny = null;
+            string exactAnyName = string.Empty;
+            AutomationElement? containsVisible = null;
+            string containsVisibleName = string.Empty;
+            AutomationElement? containsAny = null;
+            string containsAnyName = string.Empty;
+
+            foreach (AutomationElement tab in tabs)
+            {
+                try
+                {
+                    string disp = ExtractDisplayName(tab);
+                    string norm = ProcessWindowScanner.NormalizeControlText(disp);
+                    if (string.IsNullOrWhiteSpace(norm))
+                        continue;
+
+                    bool visible = !tab.Current.IsOffscreen && !tab.Current.BoundingRectangle.IsEmpty;
+
+                    if (string.Equals(norm, targetNorm, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (visible)
+                        {
+                            exactVisible = tab;
+                            exactVisibleName = norm;
+                            break;
+                        }
+                        if (exactAny is null)
+                        {
+                            exactAny = tab;
+                            exactAnyName = norm;
+                        }
+                    }
+                    else if (targetNorm.Length >= 4 && norm.Contains(targetNorm, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (visible && containsVisible is null)
+                        {
+                            containsVisible = tab;
+                            containsVisibleName = norm;
+                        }
+                        else if (containsAny is null)
+                        {
+                            containsAny = tab;
+                            containsAnyName = norm;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            if (exactVisible is not null) return (exactVisible, exactVisibleName);
+            if (exactAny is not null) return (exactAny, exactAnyName);
+            if (containsVisible is not null) return (containsVisible, containsVisibleName);
+            return (containsAny, containsAnyName);
+        }, ct);
+
+        if (matchedEl is null)
+            return (false, "UIA", $"Không tìm thấy tab '{targetText}'.");
+
+        return await SelectTabElementAsync(windowHwnd, matchedEl, matchedName, ct);
+    }
+
+    private static bool HasVisibleTabItem(IntPtr windowHwnd, string targetText)
+    {
+        try
+        {
+            AutomationElement? root = AutomationElement.FromHandle(windowHwnd);
+            if (root is null)
+                return false;
+
+            string targetNorm = ProcessWindowScanner.NormalizeControlText(targetText);
+            var tabs = root.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+
+            foreach (AutomationElement tab in tabs)
+            {
+                try
+                {
+                    if (tab.Current.IsOffscreen || tab.Current.BoundingRectangle.IsEmpty)
+                        continue;
+
+                    string norm = ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(tab));
+                    if (string.Equals(norm, targetNorm, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                catch { }
+            }
+        }
+        catch { }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Đảm bảo cửa sổ Alla AI (trên tab tài khoản đang chọn) đã mở đúng khu vực Thông báo & Chat -> Shop.
+    /// </summary>
+    private static async Task<(bool Ok, string? Error)> EnsureInShopTabAsync(IntPtr mainHwnd, CancellationToken ct)
+    {
+        if (await Task.Run(() => HasVisibleTabItem(mainHwnd, "Lò thường") || HasVisibleTabItem(mainHwnd, "Lò hoàng kim"), ct))
+            return (true, null);
+
+        var (shopOk, _, _) = await SelectTabItemOnlyAsync(mainHwnd, "Shop", ct);
+        if (shopOk)
+        {
+            await Task.Delay(150, ct);
+            if (await Task.Run(() => HasVisibleTabItem(mainHwnd, "Lò thường") || HasVisibleTabItem(mainHwnd, "Lò hoàng kim"), ct))
+                return (true, null);
+        }
+
+        var (chatOk, _, chatErr) = await SelectTabItemOnlyAsync(mainHwnd, "Thông báo & Chat", ct);
+        if (!chatOk)
+            return (false, chatErr ?? "Không tìm thấy tab 'Thông báo & Chat'.");
+
+        await Task.Delay(90, ct);
+        var (shopOk2, _, shopErr2) = await SelectTabItemOnlyAsync(mainHwnd, "Shop", ct);
+        if (!shopOk2)
+            return (false, shopErr2 ?? "Không tìm thấy tab 'Shop'.");
+
+        await Task.Delay(105, ct);
+        return (true, null);
+    }
+
+    /// <summary>
+    /// Chạy Check Lò siêu tốc trên một tiến trình Alla AI:
+    /// - Lưu chính xác vị trí tài khoản phụ (AccountSlot: 1..5).
+    /// - Quét Lò thường & Lò hoàng kim bằng CacheRequest (1 COM call/bảng).
+    /// - Với các tài khoản có item khớp, kiểm tra ngay Thùng đồ -> Bảng (CacheRequest + Early-Stop)
+    ///   để báo trạng thái đã có hay chưa có trong thùng đồ.
+    /// - Luôn giữ tiến trình Alla AI nằm phía dưới Bot Manager (không đè Bot Manager hay ứng dụng khác).
+    /// </summary>
+    public static async Task<FurnaceWindowCheckResult> CheckFurnaceWithInventoryFirstOnWindowAsync(
+        IntPtr mainHwnd,
+        uint pid,
+        string windowTitle,
+        HashSet<string> targetItemIds,
+        bool scanSubAccounts,
+        IntPtr botManagerTopHwnd,
+        Action<FurnaceCheckReportEntry>? onEntryFound,
+        Action<string>? onProgressText,
+        CancellationToken ct)
+    {
+        var entries = new List<FurnaceCheckReportEntry>();
+
+        if (!User32.IsWindow(mainHwnd))
+            return new FurnaceWindowCheckResult(false, 0, entries, "Cửa sổ tiến trình không còn tồn tại.");
+
+        // Khôi phục ngầm không cướp focus và luôn đặt Alla AI nằm dưới Bot Manager
+        User32.RestoreWindowSilentlyBelow(mainHwnd, botManagerTopHwnd);
+        if (User32.IsIconic(mainHwnd))
+            await Task.Delay(90, ct);
+
+        SweepExistingConfirmOrOkDialogs(pid);
+
+        if (scanSubAccounts)
+        {
+            var teamTabs = await Task.Run(() => FindTeamMemberTabs(mainHwnd), ct);
+            if (teamTabs.Count > 0)
+            {
+                int scannedAccounts = 0;
+                string? lastErr = null;
+
+                for (int t = 0; t < teamTabs.Count; t++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    SweepExistingConfirmOrOkDialogs(pid);
+                    var tab = teamTabs[t];
+                    int slotNumber = t + 1; // Vị trí tài khoản phụ 1..5 từ trái sang phải
+                    onProgressText?.Invoke($"{windowTitle} — Acc {slotNumber}/{teamTabs.Count}...");
+
+                    var (selOk, _, selErr) = await SelectTabElementAsync(mainHwnd, tab.Element, tab.NormalizedName, ct);
+                    if (!selOk)
+                    {
+                        lastErr = $"[Acc {slotNumber}] {selErr}";
+                        continue;
+                    }
+
+                    await Task.Delay(90, ct);
+                    scannedAccounts++;
+
+                    var accErr = await CheckFurnaceOnCurrentAccountFastAsync(
+                        mainHwnd,
+                        pid,
+                        windowTitle,
+                        slotNumber,
+                        tab.NormalizedName,
+                        targetItemIds,
+                        entries,
+                        onEntryFound,
+                        onProgressText,
+                        ct);
+
+                    if (!string.IsNullOrWhiteSpace(accErr))
+                        lastErr = $"[Acc {slotNumber}] {accErr}";
+
+                    if (t < teamTabs.Count - 1)
+                        await Task.Delay(50, ct);
+                }
+
+                // Trả lại tab đầu tiên (Acc 1) cho gọn
+                try
+                {
+                    await SelectTabElementAsync(mainHwnd, teamTabs[0].Element, teamTabs[0].NormalizedName, CancellationToken.None);
+                }
+                catch { }
+
+                User32.PlaceWindowBelow(mainHwnd, botManagerTopHwnd);
+                return new FurnaceWindowCheckResult(scannedAccounts > 0, scannedAccounts, entries, lastErr);
+            }
+        }
+
+        await EnsureOnAnyTeamMemberTabAsync(mainHwnd, ct);
+        onProgressText?.Invoke($"{windowTitle} — Đang kiểm tra Lò & Thùng đồ...");
+        string? singleErr = await CheckFurnaceOnCurrentAccountFastAsync(
+            mainHwnd,
+            pid,
+            windowTitle,
+            accountSlot: 1,
+            accountName: "Acc 1",
+            targetItemIds,
+            entries,
+            onEntryFound,
+            onProgressText,
+            ct);
+
+        User32.PlaceWindowBelow(mainHwnd, botManagerTopHwnd);
+        return new FurnaceWindowCheckResult(string.IsNullOrWhiteSpace(singleErr), 1, entries, singleErr);
+    }
+
+    private static async Task<string?> CheckFurnaceOnCurrentAccountFastAsync(
+        IntPtr mainHwnd,
+        uint pid,
+        string windowTitle,
+        int accountSlot,
+        string accountName,
+        HashSet<string> targetItemIds,
+        List<FurnaceCheckReportEntry> allEntries,
+        Action<FurnaceCheckReportEntry>? onEntryFound,
+        Action<string>? onProgressText,
+        CancellationToken ct)
+    {
+        // 1. Quét nhanh Lò thường & Lò hoàng kim (bằng CacheRequest siêu tốc)
+        var (shopOk, shopErr) = await EnsureInShopTabAsync(mainHwnd, ct);
+        if (!shopOk)
+            return shopErr ?? "Không mở được tab Shop.";
+
+        var matchedItems = new List<FurnaceItemMatch>();
+
+        var (normTabOk, _, _) = await SelectTabItemOnlyAsync(mainHwnd, "Lò thường", ct);
+        if (normTabOk)
+        {
+            await Task.Delay(95, ct);
+            var normalMatches = await Task.Run(() => ScanVisibleFurnaceItems(mainHwnd, "Lò thường", targetItemIds), ct);
+            matchedItems.AddRange(normalMatches);
+        }
+
+        var (goldTabOk, _, _) = await SelectTabItemOnlyAsync(mainHwnd, "Lò hoàng kim", ct);
+        if (goldTabOk)
+        {
+            await Task.Delay(95, ct);
+            var goldMatches = await Task.Run(() => ScanVisibleFurnaceItems(mainHwnd, "Lò hoàng kim", targetItemIds), ct);
+            matchedItems.AddRange(goldMatches);
+        }
+
+        if (!normTabOk && !goldTabOk)
+            return "Không thấy tab 'Lò thường' hay 'Lò hoàng kim' trong Shop.";
+
+        // Không có item nào khớp trên tài khoản này -> bỏ qua mở Thùng đồ để tăng tốc gấp 5-8 lần!
+        if (matchedItems.Count == 0)
+            return null;
+
+        // 2. Có item khớp -> kiểm tra ngay Thùng đồ -> Bảng của chính tài khoản này (CacheRequest + Early-Stop)
+        var neededIds = matchedItems.Select(x => x.ItemId).ToHashSet(StringComparer.Ordinal);
+        onProgressText?.Invoke($"{windowTitle} [Acc {accountSlot}]: Thấy {matchedItems.Count} item — đang kiểm tra Thùng đồ...");
+        var (invOk, inventoryIds, invRowsScanned, invErr) = await ReadInventoryTableItemIdsAsync(mainHwnd, ct, earlyStopWhenAllFound: neededIds);
+        DebugLogger.Info($"[Check Lò] PID={pid} Acc={accountSlot} ('{accountName}'): Matched={matchedItems.Count}, InvOk={invOk}, UniqueIDs={inventoryIds.Count}, Rows={invRowsScanned}");
+
+        // 3. Đối chiếu và trả về ngay trạng thái có / chưa có trong thùng đồ kèm đúng AccountSlot (1..5)
+        foreach (var item in matchedItems)
+        {
+            FurnaceCheckActionStatus status;
+            string note;
+
+            if (!invOk)
+            {
+                status = FurnaceCheckActionStatus.UnknownInventory;
+                note = $"Chưa đọc được Thùng đồ -> Bảng ({invErr})";
+            }
+            else if (inventoryIds.Contains(item.ItemId))
+            {
+                status = FurnaceCheckActionStatus.OwnedInInventory;
+                note = "Đã có sẵn ID này trong Thùng đồ";
+            }
+            else
+            {
+                status = FurnaceCheckActionStatus.NotInInventory;
+                note = "Chưa có trong Thùng đồ — sẵn sàng mua";
+            }
+
+            var entry = new FurnaceCheckReportEntry(
+                pid,
+                windowTitle,
+                accountSlot,
+                accountName,
+                item.FurnaceTabName,
+                item.FurnaceSectionName,
+                item.ItemId,
+                item.ItemDisplayName,
+                item.PriceText,
+                status,
+                note);
+
+            allEntries.Add(entry);
+            onEntryFound?.Invoke(entry);
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Thực hiện bước [Mua ngay] cho đúng các dòng/tiến trình người dùng đã tick chọn:
+    /// mở CHÍNH XÁC tab tài khoản phụ theo vị trí AccountSlot (1..5) -> Shop -> Lò thường / Lò hoàng kim ->
+    /// bắn Double-Click chuẩn xác (SendInput, tôn trọng Z-Order không đè YouTube/Bot Manager) + tự bấm Yes/OK.
+    /// </summary>
+    public static async Task<FurnaceWindowCheckResult> ExecuteBuyFromCheckedEntriesOnWindowAsync(
+        IntPtr mainHwnd,
+        uint pid,
+        string windowTitle,
+        IReadOnlyList<FurnaceCheckReportEntry> selectedEntriesForWindow,
+        IntPtr botManagerTopHwnd,
+        Action<FurnaceCheckReportEntry>? onEntryProcessed,
+        Action<string>? onProgressText,
+        CancellationToken ct)
+    {
+        var results = new List<FurnaceCheckReportEntry>();
+
+        if (!User32.IsWindow(mainHwnd))
+            return new FurnaceWindowCheckResult(false, 0, results, "Cửa sổ tiến trình không còn tồn tại.");
+
+        if (selectedEntriesForWindow.Count == 0)
+            return new FurnaceWindowCheckResult(true, 0, results, null);
+
+        User32.RestoreWindowSilentlyBelow(mainHwnd, botManagerTopHwnd);
+        if (User32.IsIconic(mainHwnd))
+            await Task.Delay(100, ct);
+
+        SweepExistingConfirmOrOkDialogs(pid);
+
+        var teamTabs = await Task.Run(() => FindTeamMemberTabs(mainHwnd), ct);
+        // Nhóm theo đúng vị trí tài khoản phụ AccountSlot (1..5)
+        var slotGroups = selectedEntriesForWindow
+            .GroupBy(e => e.AccountSlot)
+            .OrderBy(g => g.Key)
+            .ToList();
+
+        int accountsProcessed = 0;
+        string? lastErr = null;
+
+        try
+        {
+            foreach (var group in slotGroups)
+            {
+                ct.ThrowIfCancellationRequested();
+                SweepExistingConfirmOrOkDialogs(pid);
+                int slotNumber = group.Key;
+                var slotItems = group.ToList();
+                string accDisplay = slotNumber > 0 ? $"Acc {slotNumber}" : slotItems[0].AccountName;
+
+                // Chọn CHÍNH XÁC vị trí tab tài khoản phụ 1..5 từ trái sang phải!
+                if (teamTabs.Count > 0)
+                {
+                    UiaTeamTabMatch? targetTab = null;
+                    if (slotNumber >= 1 && slotNumber <= teamTabs.Count)
+                    {
+                        targetTab = teamTabs[slotNumber - 1];
+                    }
+                    else
+                    {
+                        string fallbackName = slotItems[0].AccountName;
+                        targetTab = teamTabs.FirstOrDefault(t => string.Equals(t.NormalizedName, fallbackName, StringComparison.OrdinalIgnoreCase));
+                    }
+
+                    if (targetTab is null)
+                    {
+                        string errMsg = $"Không tìm thấy vị trí tài khoản phụ số {slotNumber} (tiến trình chỉ có {teamTabs.Count} tab).";
+                        lastErr = errMsg;
+                        foreach (var item in slotItems)
+                        {
+                            var fail = item with { Status = FurnaceCheckActionStatus.BuyFailed, Note = errMsg };
+                            results.Add(fail);
+                            onEntryProcessed?.Invoke(fail);
+                        }
+                        continue;
+                    }
+
+                    var (selOk, _, selErr) = await SelectTabElementAsync(mainHwnd, targetTab.Element, targetTab.NormalizedName, ct);
+                    if (!selOk)
+                    {
+                        lastErr = $"[{accDisplay}] {selErr}";
+                        foreach (var item in slotItems)
+                        {
+                            var fail = item with { Status = FurnaceCheckActionStatus.BuyFailed, Note = $"Không chuyển được sang {accDisplay}: {selErr}" };
+                            results.Add(fail);
+                            onEntryProcessed?.Invoke(fail);
+                        }
+                        continue;
+                    }
+
+                    await Task.Delay(110, ct);
+                }
+                else
+                {
+                    await EnsureOnAnyTeamMemberTabAsync(mainHwnd, ct);
+                }
+
+                accountsProcessed++;
+
+                // Mở Thông báo & Chat -> Shop
+                var (shopOk, shopErr) = await EnsureInShopTabAsync(mainHwnd, ct);
+                if (!shopOk)
+                {
+                    lastErr = shopErr;
+                    foreach (var item in slotItems)
+                    {
+                        var fail = item with { Status = FurnaceCheckActionStatus.BuyFailed, Note = $"Không mở được tab Shop ({shopErr})." };
+                        results.Add(fail);
+                        onEntryProcessed?.Invoke(fail);
+                    }
+                    continue;
+                }
+
+                string[] furnaceOrder = ["Lò thường", "Lò hoàng kim"];
+                foreach (string tabName in furnaceOrder)
+                {
+                    var tabItems = slotItems.Where(x => string.Equals(x.FurnaceTabName, tabName, StringComparison.OrdinalIgnoreCase)).ToList();
+                    if (tabItems.Count == 0)
+                        continue;
+
+                    var (selFurnaceOk, _, selFurnaceErr) = await SelectTabItemOnlyAsync(mainHwnd, tabName, ct);
+                    if (!selFurnaceOk)
+                    {
+                        lastErr = selFurnaceErr;
+                        foreach (var item in tabItems)
+                        {
+                            var fail = item with { Status = FurnaceCheckActionStatus.BuyFailed, Note = $"Không mở được tab '{tabName}' ({selFurnaceErr})." };
+                            results.Add(fail);
+                            onEntryProcessed?.Invoke(fail);
+                        }
+                        continue;
+                    }
+
+                    await Task.Delay(125, ct);
+
+                    foreach (var item in tabItems)
+                    {
+                        ct.ThrowIfCancellationRequested();
+
+                        var liveMatches = await Task.Run(() => ScanVisibleFurnaceItems(mainHwnd, tabName, new HashSet<string>(StringComparer.Ordinal) { item.ItemId }), ct);
+                        var liveItem = liveMatches.FirstOrDefault(x =>
+                                           string.Equals(x.FurnaceSectionName, item.FurnaceSectionName, StringComparison.OrdinalIgnoreCase)
+                                           && string.Equals(x.ItemId, item.ItemId, StringComparison.Ordinal))
+                                       ?? liveMatches.FirstOrDefault(x => string.Equals(x.ItemId, item.ItemId, StringComparison.Ordinal));
+
+                        if (liveItem is null)
+                        {
+                            var miss = item with { Status = FurnaceCheckActionStatus.BuyFailed, Note = $"Không còn thấy [{item.ItemId}] trên '{tabName}' tại {accDisplay}." };
+                            results.Add(miss);
+                            onEntryProcessed?.Invoke(miss);
+                            continue;
+                        }
+
+                        onProgressText?.Invoke($"{windowTitle} [{accDisplay}]: Đang mua {item.CleanItemName}...");
+                        var (dblOk, dblMethod, dblErr) = await RespectfulZOrderDoubleClickElementAsync(
+                            mainHwnd,
+                            pid,
+                            botManagerTopHwnd,
+                            liveItem.RowElement,
+                            liveItem.ClickTargetElement,
+                            ct);
+
+                        if (dblOk)
+                        {
+                            int dialogClicks = await TryAutoConfirmDialogsAsync(pid, initialWaitMs: 850, ct, followUpWaitAfterYesMs: 2600);
+
+                            string note = dialogClicks > 0
+                                ? $"Đã double-click mua ({dblMethod}) + tự xác nhận {dialogClicks} hộp thoại"
+                                : $"Đã double-click mua ({dblMethod})";
+
+                            DebugLogger.Info($"[Check Lò - Mua] PID={pid} [{accDisplay}] {liveItem.FurnaceSectionName}: [{liveItem.ItemId}] {item.CleanItemName} -> {note}");
+
+                            var bought = item with { Status = FurnaceCheckActionStatus.AutoBought, Note = note };
+                            results.Add(bought);
+                            onEntryProcessed?.Invoke(bought);
+                        }
+                        else
+                        {
+                            DebugLogger.Warn($"[Check Lò - Mua] PID={pid} [{accDisplay}] [{liveItem.ItemId}] {item.CleanItemName}: Lỗi -> {dblErr}");
+                            var fail = item with { Status = FurnaceCheckActionStatus.BuyFailed, Note = dblErr ?? "Không thể gửi double-click mua." };
+                            results.Add(fail);
+                            onEntryProcessed?.Invoke(fail);
+                        }
+
+                        await Task.Delay(180, ct);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            // Luôn bảo đảm tiến trình Alla AI trở lại nằm phía dưới Bot Manager
+            User32.PlaceWindowBelow(mainHwnd, botManagerTopHwnd);
+        }
+
+        return new FurnaceWindowCheckResult(accountsProcessed > 0, accountsProcessed, results, lastErr);
+    }
+
+    /// <summary>
+    /// Quét SIÊU TỐC tất cả item đang hiển thị trong 3 bảng Lò bằng UIA CacheRequest (1 lần đọc ControlType.Text/bảng),
+    /// chỉ truy cập sâu vào các dòng thực sự khớp targetItemIds.
+    /// </summary>
+    private static List<FurnaceItemMatch> ScanVisibleFurnaceItems(
+        IntPtr mainHwnd,
+        string furnaceTabName,
+        HashSet<string> targetItemIds)
+    {
+        var results = new List<FurnaceItemMatch>();
+        if (!User32.IsWindow(mainHwnd) || targetItemIds.Count == 0)
+            return results;
+
+        try
+        {
+            AutomationElement? root = AutomationElement.FromHandle(mainHwnd);
+            if (root is null)
+                return results;
+
+            var gridCond = new OrCondition(
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.DataGrid),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Table),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.List));
+
+            var gridCache = new CacheRequest();
+            gridCache.Add(AutomationElement.IsOffscreenProperty);
+            gridCache.Add(AutomationElement.BoundingRectangleProperty);
+            gridCache.TreeScope = TreeScope.Element;
+
+            var furnaceGrids = new List<(AutomationElement Grid, string SectionName, double Left)>();
+            using (gridCache.Activate())
+            {
+                var allGrids = root.FindAll(TreeScope.Descendants, gridCond);
+                foreach (AutomationElement grid in allGrids)
+                {
+                    try
+                    {
+                        if (grid.Cached.IsOffscreen)
+                            continue;
+
+                        Rect r = grid.Cached.BoundingRectangle;
+                        if (r.IsEmpty || r.Width < 100 || r.Height < 60)
+                            continue;
+
+                        string sectionName = FindAncestorFurnaceGroupName(grid);
+                        bool looksLikeFurnace = !string.IsNullOrEmpty(sectionName) || GridHasFurnaceHeaders(grid);
+                        if (!looksLikeFurnace)
+                            continue;
+
+                        furnaceGrids.Add((grid, sectionName, r.Left));
+                    }
+                    catch { }
+                }
+            }
+
+            furnaceGrids.Sort((a, b) => a.Left.CompareTo(b.Left));
+
+            string[] defaultSections = furnaceTabName.Contains("hoàng kim", StringComparison.OrdinalIgnoreCase)
+                ? ["Lò bí cấp HK", "Lò trang bị HK", "Lò kim tỏa HK"]
+                : ["Lò bí cấp", "Lò trang bị", "Lò kim tỏa"];
+
+            var textCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text);
+            var textCache = new CacheRequest();
+            textCache.Add(AutomationElement.NameProperty);
+            textCache.Add(AutomationElement.BoundingRectangleProperty);
+            textCache.Add(AutomationElement.IsOffscreenProperty);
+            textCache.TreeScope = TreeScope.Element;
+
+            for (int gIdx = 0; gIdx < furnaceGrids.Count; gIdx++)
+            {
+                var (grid, rawSection, _) = furnaceGrids[gIdx];
+                string sectionName = !string.IsNullOrWhiteSpace(rawSection)
+                    ? rawSection
+                    : (gIdx < defaultSections.Length ? defaultSections[gIdx] : $"Lò #{gIdx + 1}");
+
+                try
+                {
+                    // 1 COM call duy nhất lấy toàn bộ TextBlock trong bảng Lò kèm Name + Bounds trong cache!
+                    AutomationElementCollection textEls;
+                    using (textCache.Activate())
+                    {
+                        textEls = grid.FindAll(TreeScope.Descendants, textCond);
+                    }
+
+                    bool matchedViaFastText = false;
+                    var seenRowKeys = new HashSet<string>(StringComparer.Ordinal);
+
+                    foreach (AutomationElement tEl in textEls)
+                    {
+                        try
+                        {
+                            if (tEl.Cached.IsOffscreen)
+                                continue;
+
+                            string txt = (tEl.Cached.Name ?? string.Empty).Trim();
+                            if (txt.Length < 5 || txt[0] != '[')
+                            {
+                                if (!txt.Contains('['))
+                                    continue;
+                            }
+
+                            var m = FurnaceBracketIdRegex.Match(txt);
+                            if (!m.Success)
+                                continue;
+
+                            string itemId = m.Groups[1].Value;
+                            if (!targetItemIds.Contains(itemId))
+                                continue;
+
+                            Rect tr = tEl.Cached.BoundingRectangle;
+                            string dedupKey = $"{itemId}@{(int)Math.Round(tr.Top / 4.0)}";
+                            if (!seenRowKeys.Add(dedupKey))
+                                continue;
+
+                            AutomationElement rowEl = FindAncestorRowElement(tEl) ?? tEl;
+                            results.Add(new FurnaceItemMatch(
+                                furnaceTabName,
+                                sectionName,
+                                itemId,
+                                txt,
+                                string.Empty,
+                                rowEl,
+                                tEl));
+                            matchedViaFastText = true;
+                        }
+                        catch { }
+                    }
+
+                    // Dự phòng nếu bảng không expose TextBlock con (chỉ có DataItem/ValuePattern)
+                    if (!matchedViaFastText && textEls.Count == 0)
+                    {
+                        var rowCond = new OrCondition(
+                            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.DataItem),
+                            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem));
+                        var rows = grid.FindAll(TreeScope.Descendants, rowCond);
+                        foreach (AutomationElement row in rows)
+                        {
+                            try
+                            {
+                                if (row.Current.IsOffscreen)
+                                    continue;
+                                var parsed = ParseFurnaceRow(row);
+                                if (parsed is null || !targetItemIds.Contains(parsed.Value.ItemId))
+                                    continue;
+                                results.Add(new FurnaceItemMatch(
+                                    furnaceTabName,
+                                    sectionName,
+                                    parsed.Value.ItemId,
+                                    parsed.Value.DisplayName,
+                                    parsed.Value.PriceText,
+                                    row,
+                                    parsed.Value.ClickTarget));
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+        catch (Exception ex)
+        {
+            DebugLogger.Error($"ScanVisibleFurnaceItems('{furnaceTabName}') lỗi: {ex.Message}");
+        }
+
+        return results;
+    }
+
+    private static AutomationElement? FindAncestorRowElement(AutomationElement element)
+    {
+        try
+        {
+            AutomationElement? cur = TreeWalker.ControlViewWalker.GetParent(element);
+            for (int depth = 0; depth < 5 && cur is not null; depth++)
+            {
+                var ct = cur.Current.ControlType;
+                if (ct == ControlType.DataItem || ct == ControlType.ListItem)
+                    return cur;
+                cur = TreeWalker.ControlViewWalker.GetParent(cur);
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static string FindAncestorFurnaceGroupName(AutomationElement element)
+    {
+        try
+        {
+            AutomationElement? cur = TreeWalker.ControlViewWalker.GetParent(element);
+            for (int depth = 0; depth < 5 && cur is not null; depth++)
+            {
+                if (cur.Current.ControlType == ControlType.Group)
+                {
+                    string norm = ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(cur));
+                    if (norm.Contains("Lò", StringComparison.OrdinalIgnoreCase))
+                        return norm;
+                }
+                cur = TreeWalker.ControlViewWalker.GetParent(cur);
+            }
+        }
+        catch { }
+
+        return string.Empty;
+    }
+
+    private static bool GridHasFurnaceHeaders(AutomationElement grid)
+    {
+        try
+        {
+            var headers = grid.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.HeaderItem));
+
+            bool hasTen = false;
+            bool hasGia = false;
+            foreach (AutomationElement h in headers)
+            {
+                try
+                {
+                    string norm = ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(h));
+                    if (string.Equals(norm, "Tên", StringComparison.OrdinalIgnoreCase))
+                        hasTen = true;
+                    else if (string.Equals(norm, "Giá", StringComparison.OrdinalIgnoreCase))
+                        hasGia = true;
+                }
+                catch { }
+            }
+
+            return hasTen && hasGia;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static (string ItemId, string DisplayName, string PriceText, AutomationElement ClickTarget)? ParseFurnaceRow(AutomationElement row)
+    {
+        var cellItems = new List<(AutomationElement El, string Text, double Left)>();
+
+        try
+        {
+            var children = row.FindAll(TreeScope.Children, System.Windows.Automation.Condition.TrueCondition);
+            foreach (AutomationElement child in children)
+            {
+                try
+                {
+                    string txt = ExtractCellText(child);
+                    if (string.IsNullOrWhiteSpace(txt))
+                        continue;
+
+                    Rect r = child.Current.BoundingRectangle;
+                    cellItems.Add((child, txt, r.IsEmpty ? 0 : r.Left));
+                }
+                catch { }
+            }
+
+            if (cellItems.Count == 0)
+            {
+                var texts = row.FindAll(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+                foreach (AutomationElement t in texts)
+                {
+                    try
+                    {
+                        string txt = (t.Current.Name ?? string.Empty).Trim();
+                        if (string.IsNullOrWhiteSpace(txt))
+                            continue;
+
+                        Rect r = t.Current.BoundingRectangle;
+                        cellItems.Add((t, txt, r.IsEmpty ? 0 : r.Left));
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
+
+        if (cellItems.Count == 0)
+            return null;
+
+        cellItems.Sort((a, b) => a.Left.CompareTo(b.Left));
+
+        // Ưu tiên chuẩn 100%: tìm chuỗi có mã dạng [51737] Tên vật phẩm
+        for (int i = 0; i < cellItems.Count; i++)
+        {
+            var m = FurnaceBracketIdRegex.Match(cellItems[i].Text);
+            if (!m.Success)
+                continue;
+
+            string itemId = m.Groups[1].Value;
+            string displayName = cellItems[i].Text;
+            string price = string.Empty;
+
+            // Giá nằm ở cột bên phải cột Tên
+            for (int j = i + 1; j < cellItems.Count; j++)
+            {
+                if (PriceTextRegex.IsMatch(cellItems[j].Text))
+                {
+                    price = cellItems[j].Text;
+                    break;
+                }
+            }
+
+            return (itemId, displayName, price, cellItems[i].El);
+        }
+
+        // Dự phòng: nếu row không bọc [ID] trong tên mà đặt thẳng ID (>= 3 chữ số) ở 1 ô
+        for (int i = 0; i < cellItems.Count; i++)
+        {
+            if (!PureDigitsIdRegex.IsMatch(cellItems[i].Text))
+                continue;
+
+            // Không nhận nhầm cột Giá ở cuối cùng
+            if (i == cellItems.Count - 1 && cellItems.Count >= 2)
+                continue;
+
+            string itemId = cellItems[i].Text;
+            string displayName = (i + 1 < cellItems.Count && !PriceTextRegex.IsMatch(cellItems[i + 1].Text))
+                ? $"[{itemId}] {cellItems[i + 1].Text}"
+                : $"[{itemId}]";
+            string price = cellItems.Count >= 2 && PriceTextRegex.IsMatch(cellItems[^1].Text)
+                ? cellItems[^1].Text
+                : string.Empty;
+
+            return (itemId, displayName, price, cellItems[i].El);
+        }
+
+        return null;
+    }
+
+    private static string ExtractCellText(AutomationElement cell)
+    {
+        // Ưu tiên 1: đọc trực tiếp các TextBlock con bên trong DataGridCell
+        // (tránh WPF DataGridCell.Name trả về "Item: FurnaceOffer { Category = ..., Name = ... }")
+        try
+        {
+            var texts = cell.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+            if (texts.Count > 0)
+            {
+                var sb = new System.Text.StringBuilder();
+                foreach (AutomationElement t in texts)
+                {
+                    try
+                    {
+                        string part = (t.Current.Name ?? string.Empty).Trim();
+                        if (string.IsNullOrEmpty(part))
+                            continue;
+                        if (sb.Length > 0) sb.Append(' ');
+                        sb.Append(part);
+                    }
+                    catch { }
+                }
+                string joined = sb.ToString().Trim();
+                if (!string.IsNullOrEmpty(joined))
+                    return joined;
+            }
+        }
+        catch { }
+
+        // Ưu tiên 2: ValuePattern (nếu cell là DataGridTextColumn chuẩn)
+        try
+        {
+            if (cell.TryGetCurrentPattern(ValuePattern.Pattern, out object? valObj) && valObj is ValuePattern vp)
+            {
+                string v = (vp.Current.Value ?? string.Empty).Trim();
+                if (!string.IsNullOrEmpty(v) && !IsWpfDataContextDump(v))
+                    return v;
+            }
+        }
+        catch { }
+
+        // Ưu tiên 3: AutomationElement.Name của cell (chỉ dùng nếu KHÔNG phải chuỗi dump C# record "Item: ... { ... }")
+        try
+        {
+            string name = (cell.Current.Name ?? string.Empty).Trim();
+            if (!string.IsNullOrEmpty(name) && !IsWpfDataContextDump(name))
+                return name;
+        }
+        catch { }
+
+        return string.Empty;
+    }
+
+    private static bool IsWpfDataContextDump(string text)
+    {
+        return text.StartsWith("Item:", StringComparison.OrdinalIgnoreCase)
+            || (text.Contains('{') && text.Contains("ItemId", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Chuyển sang tab "Thùng đồ (...)" -> sub-tab "Bảng" và đọc SIÊU TỐC các Item ID bằng UIA CacheRequest
+    /// (chỉ 1 COM call / trang + tự động cuộn hết DataGrid, hỗ trợ dừng sớm ngay khi đã thấy đủ earlyStopWhenAllFound).
+    /// </summary>
+    public static async Task<(bool ReadOk, HashSet<string> ItemIds, int RowsVisited, string? Error)> ReadInventoryTableItemIdsAsync(
+        IntPtr mainHwnd,
+        CancellationToken ct,
+        HashSet<string>? earlyStopWhenAllFound = null)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        if (!User32.IsWindow(mainHwnd))
+            return (false, ids, 0, "Cửa sổ không còn tồn tại.");
+
+        var (bagTabOk, _, bagErr) = await SelectTabItemOnlyAsync(mainHwnd, "Thùng đồ", ct);
+        if (!bagTabOk)
+            return (false, ids, 0, bagErr ?? "Không tìm thấy tab 'Thùng đồ'.");
+
+        await Task.Delay(105, ct);
+
+        var (tableTabOk, _, tableErr) = await SelectTabItemOnlyAsync(mainHwnd, "Bảng", ct);
+        if (!tableTabOk)
+            return (false, ids, 0, tableErr ?? "Không tìm thấy sub-tab 'Bảng' trong Thùng đồ.");
+
+        await Task.Delay(115, ct);
+
+        return await Task.Run(() =>
+        {
+            try
+            {
+                AutomationElement? root = AutomationElement.FromHandle(mainHwnd);
+                if (root is null)
+                    return (false, ids, 0, "Không truy cập được UIA root.");
+
+                var (invGrid, idHeaderRect, idColIndex) = FindInventoryTableGrid(root);
+                if (invGrid is null)
+                    return (false, ids, 0, "Không tìm thấy bảng vật phẩm trong 'Thùng đồ -> Bảng'.");
+
+                ScrollPattern? scrollPattern = TryGetVerticalScrollPattern(invGrid);
+                int rowsVisited = 0;
+
+                bool AllTargetIdsFound() =>
+                    earlyStopWhenAllFound is not null
+                    && earlyStopWhenAllFound.Count > 0
+                    && earlyStopWhenAllFound.All(id => ids.Contains(id));
+
+                if (scrollPattern is not null && scrollPattern.Current.VerticallyScrollable)
+                {
+                    try
+                    {
+                        if (scrollPattern.Current.VerticalScrollPercent > 0.5)
+                        {
+                            scrollPattern.SetScrollPercent(ScrollPattern.NoScroll, 0.0);
+                            Thread.Sleep(40);
+                        }
+                    }
+                    catch { }
+
+                    double lastPct = -1.0;
+                    int stuckCount = 0;
+
+                    for (int page = 0; page < 60; page++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+
+                        rowsVisited += CollectInventoryIdsFastCached(invGrid, idHeaderRect, idColIndex, ids);
+                        if (AllTargetIdsFound())
+                            break;
+
+                        double curPct;
+                        try { curPct = scrollPattern.Current.VerticalScrollPercent; }
+                        catch { break; }
+
+                        if (curPct >= 99.5)
+                            break;
+
+                        try
+                        {
+                            scrollPattern.ScrollVertical(ScrollAmount.LargeIncrement);
+                            Thread.Sleep(35);
+                        }
+                        catch
+                        {
+                            break;
+                        }
+
+                        double nextPct;
+                        try { nextPct = scrollPattern.Current.VerticalScrollPercent; }
+                        catch { break; }
+
+                        if (Math.Abs(nextPct - curPct) < 0.05 || Math.Abs(nextPct - lastPct) < 0.05)
+                        {
+                            stuckCount++;
+                            if (stuckCount == 1 && curPct < 99.0)
+                            {
+                                try
+                                {
+                                    scrollPattern.SetScrollPercent(ScrollPattern.NoScroll, Math.Min(100.0, curPct + 18.0));
+                                    Thread.Sleep(35);
+                                }
+                                catch { break; }
+                            }
+                            else
+                            {
+                                rowsVisited += CollectInventoryIdsFastCached(invGrid, idHeaderRect, idColIndex, ids);
+                                break;
+                            }
+                        }
+                        else
+                        {
+                            stuckCount = 0;
+                        }
+
+                        lastPct = curPct;
+                    }
+                }
+                else
+                {
+                    rowsVisited += CollectInventoryIdsFastCached(invGrid, idHeaderRect, idColIndex, ids);
+                }
+
+                return (true, ids, rowsVisited, (string?)null);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                return (false, ids, 0, $"Lỗi đọc Thùng đồ -> Bảng: {ex.Message}");
+            }
+        }, ct);
+    }
+
+    private static (AutomationElement? Grid, Rect IdHeaderRect, int IdColIndex) FindInventoryTableGrid(AutomationElement root)
+    {
+        var gridCond = new OrCondition(
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.DataGrid),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Table),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.List));
+
+        var grids = root.FindAll(TreeScope.Descendants, gridCond);
+        AutomationElement? fallbackGrid = null;
+        double fallbackArea = 0;
+
+        foreach (AutomationElement grid in grids)
+        {
+            try
+            {
+                if (grid.Current.IsOffscreen)
+                    continue;
+
+                Rect gr = grid.Current.BoundingRectangle;
+                if (gr.IsEmpty || gr.Width < 200 || gr.Height < 80)
+                    continue;
+
+                var headers = grid.FindAll(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.HeaderItem));
+
+                var headerList = new List<(string Norm, Rect Bounds)>();
+                foreach (AutomationElement h in headers)
+                {
+                    try
+                    {
+                        string norm = ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(h));
+                        Rect hr = h.Current.BoundingRectangle;
+                        headerList.Add((norm, hr));
+                    }
+                    catch { }
+                }
+
+                headerList.Sort((a, b) => a.Bounds.Left.CompareTo(b.Bounds.Left));
+
+                bool hasTenVatPham = headerList.Any(h =>
+                    h.Norm.Contains("Tên vật phẩm", StringComparison.OrdinalIgnoreCase)
+                    || h.Norm.Equals("SL", StringComparison.OrdinalIgnoreCase));
+                int idIdx = headerList.FindIndex(h => string.Equals(h.Norm, "ID", StringComparison.OrdinalIgnoreCase));
+
+                if (hasTenVatPham && idIdx >= 0)
+                {
+                    return (grid, headerList[idIdx].Bounds, idIdx);
+                }
+
+                double area = gr.Width * gr.Height;
+                if (area > fallbackArea)
+                {
+                    fallbackArea = area;
+                    fallbackGrid = grid;
+                }
+            }
+            catch { }
+        }
+
+        return (fallbackGrid, Rect.Empty, 2);
+    }
+
+    private static ScrollPattern? TryGetVerticalScrollPattern(AutomationElement grid)
+    {
+        try
+        {
+            if (grid.TryGetCurrentPattern(ScrollPattern.Pattern, out object? directObj) && directObj is ScrollPattern directSp)
+                return directSp;
+
+            var scrollCond = new PropertyCondition(AutomationElement.IsScrollPatternAvailableProperty, true);
+            var scrollChild = grid.FindFirst(TreeScope.Descendants, scrollCond);
+            if (scrollChild is not null
+                && scrollChild.TryGetCurrentPattern(ScrollPattern.Pattern, out object? childObj)
+                && childObj is ScrollPattern childSp)
+            {
+                return childSp;
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Đọc toàn bộ ID trong trang hiển thị hiện tại của Thùng đồ -> Bảng chỉ bằng 1 lần gọi UIA CacheRequest (siêu tốc!).
+    /// </summary>
+    private static int CollectInventoryIdsFastCached(
+        AutomationElement invGrid,
+        Rect idHeaderRect,
+        int idColIndex,
+        HashSet<string> collectedIds)
+    {
+        bool hasIdRect = !idHeaderRect.IsEmpty && idHeaderRect.Width > 5;
+        if (hasIdRect)
+        {
+            try
+            {
+                var cacheReq = new CacheRequest();
+                cacheReq.Add(AutomationElement.NameProperty);
+                cacheReq.Add(AutomationElement.BoundingRectangleProperty);
+                cacheReq.TreeScope = TreeScope.Element;
+
+                var textCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text);
+                AutomationElementCollection texts;
+                using (cacheReq.Activate())
+                {
+                    texts = invGrid.FindAll(TreeScope.Descendants, textCond);
+                }
+
+                if (texts.Count > 0)
+                {
+                    int hits = 0;
+                    double minX = idHeaderRect.Left - 5;
+                    double maxX = idHeaderRect.Right + 5;
+                    double headerBottom = idHeaderRect.Bottom - 2;
+
+                    foreach (AutomationElement t in texts)
+                    {
+                        try
+                        {
+                            Rect tr = t.Cached.BoundingRectangle;
+                            if (tr.IsEmpty || tr.Width <= 0 || tr.Top < headerBottom)
+                                continue;
+
+                            double midX = (tr.Left + tr.Right) / 2.0;
+                            if (midX < minX || midX > maxX)
+                                continue;
+
+                            string txt = (t.Cached.Name ?? string.Empty).Trim();
+                            if (PureDigitsIdRegex.IsMatch(txt))
+                            {
+                                collectedIds.Add(txt);
+                                hits++;
+                            }
+                        }
+                        catch { }
+                    }
+
+                    if (hits > 0)
+                        return hits;
+                }
+            }
+            catch { }
+        }
+
+        // Dự phòng theo từng dòng DataItem nếu bảng không expose TextBlock
+        return CollectInventoryIdsFromCurrentViewport(invGrid, idHeaderRect, idColIndex, collectedIds);
+    }
+
+    private static int CollectInventoryIdsFromCurrentViewport(
+        AutomationElement invGrid,
+        Rect idHeaderRect,
+        int idColIndex,
+        HashSet<string> collectedIds)
+    {
+        int count = 0;
+        var rowCond = new OrCondition(
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.DataItem),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem));
+
+        AutomationElementCollection rows;
+        try { rows = invGrid.FindAll(TreeScope.Descendants, rowCond); }
+        catch { return 0; }
+
+        foreach (AutomationElement row in rows)
+        {
+            try
+            {
+                count++;
+                string? foundId = ExtractInventoryRowId(row, idHeaderRect, idColIndex);
+                if (!string.IsNullOrEmpty(foundId))
+                    collectedIds.Add(foundId);
+            }
+            catch { }
+        }
+
+        return count;
+    }
+
+    private static string? ExtractInventoryRowId(AutomationElement row, Rect idHeaderRect, int idColIndex)
+    {
+        bool hasIdRect = !idHeaderRect.IsEmpty && idHeaderRect.Width > 5;
+
+        // Cách 1 (chính xác tuyệt đối): khớp tọa độ ngang X trực tiếp dưới tiêu đề cột "ID"
+        if (hasIdRect)
+        {
+            try
+            {
+                var children = row.FindAll(TreeScope.Children, System.Windows.Automation.Condition.TrueCondition);
+                foreach (AutomationElement cell in children)
+                {
+                    try
+                    {
+                        Rect cr = cell.Current.BoundingRectangle;
+                        if (cr.IsEmpty || cr.Width <= 0)
+                            continue;
+
+                        double midX = (cr.Left + cr.Right) / 2.0;
+                        if (midX >= idHeaderRect.Left - 4 && midX <= idHeaderRect.Right + 4)
+                        {
+                            string txt = ExtractCellText(cell);
+                            if (PureDigitsIdRegex.IsMatch(txt))
+                                return txt;
+                        }
+                    }
+                    catch { }
+                }
+
+                // Dự phòng khi DataItem đặt thẳng TextBlock con không bọc cell
+                var texts = row.FindAll(TreeScope.Descendants,
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+                foreach (AutomationElement t in texts)
+                {
+                    try
+                    {
+                        Rect tr = t.Current.BoundingRectangle;
+                        if (tr.IsEmpty || tr.Width <= 0)
+                            continue;
+
+                        double midX = (tr.Left + tr.Right) / 2.0;
+                        if (midX >= idHeaderRect.Left - 4 && midX <= idHeaderRect.Right + 4)
+                        {
+                            string txt = (t.Current.Name ?? string.Empty).Trim();
+                            if (PureDigitsIdRegex.IsMatch(txt))
+                                return txt;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        // Cách 2 (dự phòng theo chỉ số cột ID trong danh sách cell từ trái sang phải)
+        try
+        {
+            var children = row.FindAll(TreeScope.Children, System.Windows.Automation.Condition.TrueCondition);
+            var orderedCells = new List<(AutomationElement El, double Left)>();
+            foreach (AutomationElement c in children)
+            {
+                try
+                {
+                    Rect cr = c.Current.BoundingRectangle;
+                    if (!cr.IsEmpty && cr.Width > 0)
+                        orderedCells.Add((c, cr.Left));
+                }
+                catch { }
+            }
+
+            orderedCells.Sort((a, b) => a.Left.CompareTo(b.Left));
+            if (idColIndex >= 0 && idColIndex < orderedCells.Count)
+            {
+                string txt = ExtractCellText(orderedCells[idColIndex].El);
+                if (PureDigitsIdRegex.IsMatch(txt))
+                    return txt;
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Thực hiện Double-Click mua item trong bảng Lò WPF HOÀN TOÀN KHÔNG HIỂN THỊ ĐÈ LÊN ỨNG DỤNG KHÁC HAY BOT MANAGER:
+    /// - Không gọi SetForegroundWindow, không gọi SendInput (nên Windows không bao giờ gửi WM_MOUSEACTIVATE hay kích hoạt Alla AI).
+    /// - Tầng 1: Nếu cửa sổ Alla AI có bất kỳ điểm client nào không bị che trên màn hình, giữ nguyên Z-Order 100% ở dưới đáy và gửi PostMessage DoubleClick.
+    /// - Tầng 2: Nếu Alla AI bị che kín 100% (vd đang xem YouTube toàn màn hình), chuyển tạm cửa sổ sang trong suốt 99.6% (Alpha=1/255 — mắt thường hoàn toàn không thấy!)
+    ///   với SWP_NOACTIVATE trong ~60ms để mở cổng WPF HwndMouseInputProvider, gửi PostMessage DoubleClick, rồi hạ ngay xuống dưới Bot Manager trước khi trả lại Alpha=255.
+    /// </summary>
+    public static async Task<(bool Ok, string MethodUsed, string? Error)> RespectfulZOrderDoubleClickElementAsync(
+        IntPtr mainHwnd,
+        uint expectedPid,
+        IntPtr botManagerTopHwnd,
+        AutomationElement rowElement,
+        AutomationElement clickTargetElement,
+        CancellationToken ct)
+    {
+        if (!User32.IsWindow(mainHwnd))
+            return (false, "PostMessage", "Cửa sổ không còn tồn tại.");
+
+        // 1. Cuộn dòng vào tầm nhìn và chọn sẵn SelectedItem trên WPF DataGrid (chạy ngầm 100%)
+        try
+        {
+            if (rowElement.TryGetCurrentPattern(ScrollItemPattern.Pattern, out object? scObj) && scObj is ScrollItemPattern sp)
+            {
+                await Task.Run(() => sp.ScrollIntoView(), ct);
+                await Task.Delay(25, ct);
+            }
+        }
+        catch { }
+
+        try
+        {
+            if (rowElement.TryGetCurrentPattern(SelectionItemPattern.Pattern, out object? selObj) && selObj is SelectionItemPattern sel)
+            {
+                await Task.Run(() => sel.Select(), ct);
+                await Task.Delay(35, ct);
+            }
+        }
+        catch { }
+
+        // 2. Lấy tọa độ màn hình & tọa độ client của đúng ô Tên vật phẩm cần double-click
+        Rect rect = Rect.Empty;
+        try { rect = clickTargetElement.Current.BoundingRectangle; } catch { }
+        if (rect.IsEmpty || rect.Width <= 4 || rect.Height <= 4)
+        {
+            try { rect = rowElement.Current.BoundingRectangle; } catch { }
+        }
+
+        if (rect.IsEmpty || rect.Width <= 4 || rect.Height <= 4)
+            return (false, "PostMessage", "Không lấy được tọa độ dòng vật phẩm trên bảng Lò.");
+
+        int cellScreenX = (int)(rect.Left + Math.Min(55.0, rect.Width * 0.35));
+        int cellScreenY = (int)(rect.Top + rect.Height / 2.0);
+        var cellClientPt = new User32.POINT { X = cellScreenX, Y = cellScreenY };
+        if (!User32.ScreenToClient(mainHwnd, ref cellClientPt))
+            return (false, "PostMessage", "Không thể quy đổi tọa độ ô vật phẩm sang client.");
+
+        IntPtr lParam = User32.MakeLParam(cellClientPt.X, cellClientPt.Y);
+
+        // 3. Kiểm tra Tầng 1: Tìm bất kỳ 1 pixel client nào của mainHwnd đang hở trên màn hình (WindowFromPoint == mainHwnd)
+        bool foundUncoveredPixel = TryFindAnyUncoveredClientPoint(mainHwnd, cellScreenX, cellScreenY, out int gateScreenX, out int gateScreenY);
+        bool hasOrigCursor = User32.GetCursorPos(out var origCursor);
+
+        if (foundUncoveredPixel)
+        {
+            // TẦNG 1: KHÔNG thay đổi Z-Order, KHÔNG thay đổi style — Alla AI nằm yên 100% dưới đáy!
+            try
+            {
+                User32.SetCursorPos(gateScreenX, gateScreenY);
+                await Task.Delay(14, ct);
+
+                await PostWpfBackgroundDoubleClickMessagesAsync(mainHwnd, lParam, gateScreenX, gateScreenY, ct);
+                return (true, $"Silent PostMessage @ Client({cellClientPt.X},{cellClientPt.Y})", null);
+            }
+            finally
+            {
+                if (hasOrigCursor)
+                    User32.SetCursorPos(origCursor.X, origCursor.Y);
+                User32.PlaceWindowBelow(mainHwnd, botManagerTopHwnd);
+            }
+        }
+
+        // 4. TẦNG 2: Cửa sổ bị che kín 100% (vd đang xem YouTube toàn màn hình)
+        // -> Bật lớp trong suốt vô hình Alpha=1/255 (99.6% trong suốt, KHÔNG NHÁY, KHÔNG CƯỚP FOCUS) trong ~60ms để mở cổng WPF ReportInput!
+        Interlocked.Increment(ref SuppressZOrderGuardCount);
+        long origExStyle = User32.GetWindowLongPtr(mainHwnd, User32.GWL_EXSTYLE).ToInt64();
+        bool originallyLayered = (origExStyle & User32.WS_EX_LAYERED) != 0;
+
+        try
+        {
+            if (!originallyLayered)
+                User32.SetWindowLongPtr(mainHwnd, User32.GWL_EXSTYLE, (IntPtr)(origExStyle | User32.WS_EX_LAYERED));
+
+            // Alpha = 1/255: hoàn toàn vô hình trước mắt người dùng nhưng WindowFromPoint vẫn nhận diện đúng mainHwnd!
+            User32.SetLayeredWindowAttributes(mainHwnd, 0, 1, User32.LWA_ALPHA);
+
+            // Đưa lớp vô hình lên với SWP_NOACTIVATE (YouTube / ứng dụng đang dùng giữ nguyên 100% focus!)
+            User32.SetWindowPos(
+                mainHwnd,
+                User32.HWND_TOPMOST,
+                0, 0, 0, 0,
+                User32.SWP_NOMOVE | User32.SWP_NOSIZE | User32.SWP_NOACTIVATE);
+
+            User32.SetCursorPos(cellScreenX, cellScreenY);
+            await Task.Delay(15, ct);
+
+            await PostWpfBackgroundDoubleClickMessagesAsync(mainHwnd, lParam, cellScreenX, cellScreenY, ct);
+            return (true, $"Invisible PostMessage @ Client({cellClientPt.X},{cellClientPt.Y})", null);
+        }
+        finally
+        {
+            if (hasOrigCursor)
+                User32.SetCursorPos(origCursor.X, origCursor.Y);
+
+            // QUAN TRỌNG: Hạ cửa sổ xuống dưới Bot Manager TRƯỚC KHI khôi phục độ đục Alpha=255 để không bao giờ lộ lên màn hình dù 1ms!
+            User32.SetWindowPos(
+                mainHwnd,
+                User32.HWND_NOTOPMOST,
+                0, 0, 0, 0,
+                User32.SWP_NOMOVE | User32.SWP_NOSIZE | User32.SWP_NOACTIVATE);
+            User32.PlaceWindowBelow(mainHwnd, botManagerTopHwnd);
+
+            // Khôi phục lại giao diện gốc của Alla AI khi đã nằm an toàn bên dưới
+            User32.SetLayeredWindowAttributes(mainHwnd, 0, 255, User32.LWA_ALPHA);
+            if (!originallyLayered)
+                User32.SetWindowLongPtr(mainHwnd, User32.GWL_EXSTYLE, (IntPtr)origExStyle);
+
+            User32.RedrawWindow(
+                mainHwnd,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                User32.RDW_INVALIDATE | User32.RDW_ALLCHILDREN | User32.RDW_FRAME);
+
+            Interlocked.Decrement(ref SuppressZOrderGuardCount);
+        }
+    }
+
+    private static async Task PostWpfBackgroundDoubleClickMessagesAsync(
+        IntPtr mainHwnd,
+        IntPtr clientLParam,
+        int holdGateScreenX,
+        int holdGateScreenY,
+        CancellationToken ct)
+    {
+        User32.PostMessage(mainHwnd, User32.WM_MOUSEMOVE, IntPtr.Zero, clientLParam);
+        await Task.Delay(12, ct);
+
+        User32.PostMessage(mainHwnd, User32.WM_LBUTTONDOWN, (IntPtr)User32.MK_LBUTTON, clientLParam);
+        await Task.Delay(15, ct);
+        User32.PostMessage(mainHwnd, User32.WM_LBUTTONUP, IntPtr.Zero, clientLParam);
+        await Task.Delay(25, ct);
+
+        // Giữ nguyên tọa độ cổng để TrackMouseEvent không phát WM_MOUSELEAVE giữa 2 lần click
+        User32.SetCursorPos(holdGateScreenX, holdGateScreenY);
+
+        User32.PostMessage(mainHwnd, User32.WM_LBUTTONDBLCLK, (IntPtr)User32.MK_LBUTTON, clientLParam);
+        await Task.Delay(15, ct);
+        User32.PostMessage(mainHwnd, User32.WM_LBUTTONUP, IntPtr.Zero, clientLParam);
+        await Task.Delay(30, ct);
+    }
+
+    private static bool TryFindAnyUncoveredClientPoint(
+        IntPtr mainHwnd,
+        int preferredScreenX,
+        int preferredScreenY,
+        out int foundX,
+        out int foundY)
+    {
+        foundX = preferredScreenX;
+        foundY = preferredScreenY;
+
+        if (User32.WindowFromPoint(new User32.POINT { X = preferredScreenX, Y = preferredScreenY }) == mainHwnd)
+            return true;
+
+        if (!User32.GetClientRect(mainHwnd, out var cliRc) || cliRc.Width < 30 || cliRc.Height < 30)
+            return false;
+
+        var origin = new User32.POINT { X = 0, Y = 0 };
+        if (!User32.ClientToScreen(mainHwnd, ref origin))
+            return false;
+
+        int left = origin.X + 10;
+        int top = origin.Y + 10;
+        int right = origin.X + cliRc.Width - 10;
+        int bottom = origin.Y + cliRc.Height - 10;
+        if (right <= left || bottom <= top)
+            return false;
+
+        const int cols = 6;
+        const int rows = 5;
+        for (int r = 0; r < rows; r++)
+        {
+            int py = top + (bottom - top) * r / (rows - 1);
+            for (int c = 0; c < cols; c++)
+            {
+                int px = left + (right - left) * c / (cols - 1);
+                if (User32.WindowFromPoint(new User32.POINT { X = px, Y = py }) == mainHwnd)
+                {
+                    foundX = px;
+                    foundY = py;
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     #endregion

@@ -116,9 +116,13 @@ public sealed class ConfigBankService
 
         if (User32.IsIconic(target.Hwnd))
         {
-            DebugLogger.Debug($"PID={target.ProcessId}: Cửa sổ đang thu nhỏ, tự động khôi phục trước khi bấm 'Tải'...");
-            User32.ShowWindow(target.Hwnd, User32.SW_RESTORE);
-            await Task.Delay(150, ct);
+            DebugLogger.Debug($"PID={target.ProcessId}: Cửa sổ đang thu nhỏ, tự động khôi phục ngầm dưới Bot Manager trước khi bấm 'Tải'...");
+            User32.RestoreWindowSilentlyBelow(target.Hwnd, WindowController.BotManagerAnchorHwnd);
+            await Task.Delay(120, ct);
+        }
+        else
+        {
+            User32.PlaceWindowBelow(target.Hwnd, WindowController.BotManagerAnchorHwnd);
         }
 
         // 1. Kiểm tra xem tiến trình đã có hộp thoại OpenFile (#32770) mở sẵn chưa

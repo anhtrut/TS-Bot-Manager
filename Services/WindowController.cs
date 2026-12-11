@@ -45,6 +45,11 @@ public sealed record OperationResult(int Succeeded, int Failed, string? LastErro
 /// </summary>
 public sealed class WindowController
 {
+    /// <summary>
+    /// Handle cửa sổ chính Bot Manager — dùng làm mốc Z-Order để các tiến trình bị điều khiển
+    /// luôn nằm phía dưới Bot Manager (và Bot Manager nằm dưới các ứng dụng khác như YouTube/trình duyệt).
+    /// </summary>
+    public static IntPtr BotManagerAnchorHwnd { get; set; }
     public OperationResult ArrangeWindows(
         IReadOnlyList<WindowInfo> targets,
         ArrangeMode mode,
@@ -72,6 +77,10 @@ public sealed class WindowController
         int cellW = Math.Max(300, area.Width / cols);
         int cellH = Math.Max(200, area.Height / rows);
 
+        IntPtr anchorBelow = (BotManagerAnchorHwnd != IntPtr.Zero && User32.IsWindow(BotManagerAnchorHwnd))
+            ? BotManagerAnchorHwnd
+            : User32.HWND_TOP;
+
         for (int i = 0; i < targets.Count; i++)
         {
             IntPtr hwnd = targets[i].Hwnd;
@@ -82,7 +91,8 @@ public sealed class WindowController
                 continue;
             }
 
-            User32.ShowWindow(hwnd, User32.SW_RESTORE);
+            if (User32.IsIconic(hwnd))
+                User32.ShowWindow(hwnd, User32.SW_SHOWNOACTIVATE);
             if (!User32.GetWindowRect(hwnd, out var rect))
             {
                 failed++;
@@ -130,14 +140,23 @@ public sealed class WindowController
                     continue;
             }
 
+            if (User32.HasTopMostStyle(hwnd))
+            {
+                User32.SetWindowPos(
+                    hwnd,
+                    User32.HWND_NOTOPMOST,
+                    0, 0, 0, 0,
+                    User32.SWP_NOMOVE | User32.SWP_NOSIZE | User32.SWP_NOACTIVATE);
+            }
+
             bool ok = User32.SetWindowPos(
                 hwnd,
-                User32.HWND_TOP,
+                anchorBelow,
                 posX,
                 posY,
                 newW,
                 newH,
-                User32.SWP_SHOWWINDOW);
+                User32.SWP_SHOWWINDOW | User32.SWP_NOACTIVATE);
 
             if (ok)
             {
@@ -146,6 +165,7 @@ public sealed class WindowController
                 targets[i].Y = posY;
                 targets[i].Width = newW;
                 targets[i].Height = newH;
+                anchorBelow = hwnd; // Xếp các tiến trình nối tiếp nhau ngay phía dưới Bot Manager
             }
             else
             {
@@ -406,9 +426,9 @@ public sealed class WindowController
 
             if (User32.IsIconic(parentHwnd))
             {
-                DebugLogger.Debug($"[{i + 1}/{targets.Count}] PID={target.ProcessId}: Cửa sổ đang thu nhỏ (minimized), đang khôi phục...");
-                User32.ShowWindow(parentHwnd, User32.SW_RESTORE);
-                await Task.Delay(120, cancellationToken);
+                DebugLogger.Debug($"[{i + 1}/{targets.Count}] PID={target.ProcessId}: Cửa sổ đang thu nhỏ (minimized), đang khôi phục ngầm dưới Bot Manager...");
+                User32.RestoreWindowSilentlyBelow(parentHwnd, BotManagerAnchorHwnd);
+                await Task.Delay(110, cancellationToken);
             }
 
             // Dọn sẵn mọi hộp thoại Yes/OK cũ nếu còn sót lại trên tiến trình trước khi bấm nút mới
@@ -508,8 +528,8 @@ public sealed class WindowController
 
             if (User32.IsIconic(target.Hwnd))
             {
-                User32.ShowWindow(target.Hwnd, User32.SW_RESTORE);
-                await Task.Delay(120, cancellationToken);
+                User32.RestoreWindowSilentlyBelow(target.Hwnd, BotManagerAnchorHwnd);
+                await Task.Delay(110, cancellationToken);
             }
 
             var (ok, methodUsed, err) = await UiAutomationHelper.SelectTabOrClickAsync(target.Hwnd, tabText, cancellationToken);

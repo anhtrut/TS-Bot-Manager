@@ -76,9 +76,17 @@ public static partial class User32
     public const uint GW_HWNDPREV = 3;
     public const uint GW_OWNER = 4;
 
+    public const int GWL_EXSTYLE = -20;
+    public const int WS_EX_TOPMOST = 0x00000008;
     public const int WS_EX_TRANSPARENT = 0x00000020;
     public const int WS_EX_TOOLWINDOW = 0x00000080;
+    public const int WS_EX_LAYERED = 0x00080000;
     public const int WS_EX_NOACTIVATE = 0x08000000;
+
+    public const uint LWA_ALPHA = 0x00000002;
+    public const uint RDW_INVALIDATE = 0x0001;
+    public const uint RDW_ALLCHILDREN = 0x0080;
+    public const uint RDW_FRAME = 0x0400;
 
     public static readonly IntPtr HWND_TOP = IntPtr.Zero;
     public static readonly IntPtr HWND_TOPMOST = new(-1);
@@ -266,6 +274,20 @@ public static partial class User32
 
     [LibraryImport("user32.dll")]
     public static partial IntPtr GetParent(IntPtr hWnd);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
+    public static partial IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);
+
+    [LibraryImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+    public static partial IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
 
     [LibraryImport("user32.dll")]
     public static partial int GetDlgCtrlID(IntPtr hwndCtl);
@@ -583,6 +605,174 @@ public static partial class User32
                 };
                 SendInput(1, shiftUp, cbSize);
             }
+        }
+    }
+
+    public static bool HasTopMostStyle(IntPtr hWnd)
+    {
+        if (!IsWindow(hWnd))
+            return false;
+
+        long ex = GetWindowLongPtr(hWnd, GWL_EXSTYLE).ToInt64();
+        return (ex & WS_EX_TOPMOST) != 0;
+    }
+
+    /// <summary>
+    /// Kiểm tra xem candidateAbove có đang nằm đè phía trên referenceHwnd trong Z-Order (hoặc bị dính WS_EX_TOPMOST) hay không.
+    /// </summary>
+    public static bool IsWindowAbove(IntPtr candidateAbove, IntPtr referenceHwnd)
+    {
+        if (!IsWindow(candidateAbove) || !IsWindow(referenceHwnd) || candidateAbove == referenceHwnd)
+            return false;
+
+        if (HasTopMostStyle(candidateAbove))
+            return true;
+
+        IntPtr cur = GetWindow(referenceHwnd, GW_HWNDPREV);
+        int guard = 0;
+        while (cur != IntPtr.Zero && guard++ < 600)
+        {
+            if (cur == candidateAbove)
+                return true;
+            cur = GetWindow(cur, GW_HWNDPREV);
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Đặt cửa sổ targetHwnd nằm nghiêm ngặt phía dưới aboveHwnd (Bot Manager) mà KHÔNG kích hoạt/cướp focus.
+    /// Tự động gỡ bỏ cờ WS_EX_TOPMOST nếu targetHwnd bị dính TopMost trước đó.
+    /// </summary>
+    public static void PlaceWindowBelow(IntPtr targetHwnd, IntPtr aboveHwnd)
+    {
+        if (!IsWindow(targetHwnd))
+            return;
+
+        // Luôn gỡ bỏ cờ WS_EX_TOPMOST nếu có để tiến trình Alla AI không bao giờ đè cứng lên ứng dụng khác hay Bot Manager
+        if (HasTopMostStyle(targetHwnd))
+        {
+            SetWindowPos(targetHwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+
+        if (IsIconic(targetHwnd))
+            return;
+
+        if (aboveHwnd != IntPtr.Zero && IsWindow(aboveHwnd) && targetHwnd != aboveHwnd && !HasTopMostStyle(aboveHwnd))
+        {
+            SetWindowPos(targetHwnd, aboveHwnd, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+
+    /// <summary>
+    /// Khôi phục cửa sổ bị thu nhỏ (minimized) ở chế độ KHÔNG cướp focus và đặt ngay phía dưới ownerBelowHwnd (Bot Manager).
+    /// </summary>
+    public static void RestoreWindowSilentlyBelow(IntPtr targetHwnd, IntPtr ownerBelowHwnd)
+    {
+        if (!IsWindow(targetHwnd))
+            return;
+
+        if (IsIconic(targetHwnd))
+            ShowWindow(targetHwnd, SW_SHOWNOACTIVATE);
+
+        PlaceWindowBelow(targetHwnd, ownerBelowHwnd);
+    }
+
+    /// <summary>
+    /// Đưa cửa sổ mục tiêu lên mặt trước tạm thời (KHÔNG dùng HWND_TOPMOST để tránh đè cứng lên ứng dụng khác).
+    /// </summary>
+    public static void BringWindowToForegroundForce(IntPtr hwnd, bool pulseTopMost = false)
+    {
+        if (!IsWindow(hwnd))
+            return;
+
+        if (IsIconic(hwnd))
+            ShowWindow(hwnd, SW_RESTORE);
+        else
+            ShowWindow(hwnd, SW_SHOW);
+
+        IntPtr fgHwnd = GetForegroundWindow();
+        uint curTid = GetCurrentThreadId();
+        uint fgTid = fgHwnd != IntPtr.Zero ? GetWindowThreadProcessId(fgHwnd, out _) : 0;
+        uint targetTid = GetWindowThreadProcessId(hwnd, out _);
+
+        bool attachedFg = fgTid != 0 && fgTid != curTid && AttachThreadInput(curTid, fgTid, true);
+        bool attachedTarget = targetTid != 0 && targetTid != curTid && AttachThreadInput(curTid, targetTid, true);
+
+        try
+        {
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+        }
+        finally
+        {
+            if (attachedTarget)
+                AttachThreadInput(curTid, targetTid, false);
+            if (attachedFg)
+                AttachThreadInput(curTid, fgTid, false);
+        }
+    }
+
+    /// <summary>
+    /// Gửi thao tác Double-Click chuột trái chuẩn Windows bằng SendInput tại tọa độ màn hình (screenX, screenY),
+    /// sau đó tự động trả con trỏ chuột về đúng vị trí cũ ngay lập tức.
+    /// Đảm bảo WPF DataGrid / ListView nhận chính xác MouseDoubleClick (ClickCount = 2).
+    /// </summary>
+    public static async Task<bool> SendHardwareDoubleClickAsync(int screenX, int screenY, CancellationToken ct)
+    {
+        int cbSize = Marshal.SizeOf<INPUT>();
+        bool hasOrigPos = GetCursorPos(out var origPos);
+
+        var leftDown = new[]
+        {
+            new INPUT
+            {
+                type = INPUT_MOUSE,
+                u = new INPUTUNION
+                {
+                    mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTDOWN }
+                }
+            }
+        };
+
+        var leftUp = new[]
+        {
+            new INPUT
+            {
+                type = INPUT_MOUSE,
+                u = new INPUTUNION
+                {
+                    mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTUP }
+                }
+            }
+        };
+
+        try
+        {
+            SetCursorPos(screenX, screenY);
+            await Task.Delay(30, ct);
+
+            // Click 1
+            uint s1 = SendInput(1, leftDown, cbSize);
+            await Task.Delay(25, ct);
+            uint s2 = SendInput(1, leftUp, cbSize);
+            await Task.Delay(45, ct);
+
+            // Đảm bảo tọa độ chuột giữ nguyên đúng điểm trước Click 2 để luôn nằm trong bán kính DoubleClick
+            SetCursorPos(screenX, screenY);
+
+            // Click 2 (trong vòng < 100ms -> Windows & WPF luôn tính ClickCount = 2!)
+            uint s3 = SendInput(1, leftDown, cbSize);
+            await Task.Delay(25, ct);
+            uint s4 = SendInput(1, leftUp, cbSize);
+            await Task.Delay(35, ct);
+
+            return s1 > 0 && s2 > 0 && s3 > 0 && s4 > 0;
+        }
+        finally
+        {
+            if (hasOrigPos)
+                SetCursorPos(origPos.X, origPos.Y);
         }
     }
 
