@@ -147,6 +147,23 @@ public sealed record ScriptTrainVerifyResult(
     List<string> Mismatches,
     string? Error);
 
+public sealed record UiaTienIchNode(
+    string DisplayName,
+    string NormalizedName,
+    List<UiaTienIchNode> Children);
+
+public sealed record TienIchActionSpec(
+    string? ParentNormalizedName,
+    string TargetNormalizedName,
+    string FullDisplayLabel);
+
+public sealed record TienIchWindowResult(
+    bool Ok,
+    int AccountsSucceeded,
+    int AccountsSkipped,
+    int AccountsTotal,
+    string? Error);
+
 /// <summary>
 /// Hỗ trợ Windows UI Automation (UIA) để tìm và kích hoạt trực tiếp các nút trong ứng dụng WPF (như AllaBotCS.exe)
 /// mà Win32 EnumChildWindows không nhìn thấy do WPF chỉ dùng 1 HWND duy nhất.
@@ -3122,6 +3139,404 @@ public static class UiAutomationHelper
             }
         }
         catch { }
+
+        return null;
+    }
+
+    #endregion
+
+    #region Khu vực "Tiện ích" (Menu 2 cấp theo từng tài khoản trong team)
+
+    /// <summary>
+    /// Đảm bảo cửa sổ Alla AI đang đứng ở một tab đội hình (vì nút "Tiện ích" nằm bên trong tab đội hình).
+    /// </summary>
+    private static async Task EnsureOnAnyTeamMemberTabAsync(IntPtr mainHwnd, CancellationToken ct)
+    {
+        var btn = await Task.Run(() => FindBestButton(mainHwnd, "Tiện ích", out _), ct);
+        if (btn is not null)
+            return;
+
+        var teamTabs = await Task.Run(() => FindTeamMemberTabs(mainHwnd), ct);
+        if (teamTabs.Count > 0)
+        {
+            await SelectTabElementAsync(mainHwnd, teamTabs[0].Element, teamTabs[0].NormalizedName, ct);
+            await Task.Delay(150, ct);
+        }
+    }
+
+    /// <summary>
+    /// Đọc toàn bộ cây menu 2 cấp của nút "Tiện ích" từ tiến trình mẫu (bao gồm cả các mục con trong Nhà trọ, Tiền trang, Sự kiện & MiniGame).
+    /// </summary>
+    public static async Task<(List<UiaTienIchNode> Nodes, string? Error)> ScanTienIchMenuTreeAsync(
+        IntPtr mainHwnd,
+        uint pid,
+        CancellationToken ct)
+    {
+        if (!User32.IsWindow(mainHwnd))
+            return ([], "Cửa sổ tiến trình không còn tồn tại.");
+
+        await EnsureOnAnyTeamMemberTabAsync(mainHwnd, ct);
+
+        var (topItems, openErr) = await OpenButtonMenuAndScanItemsAsync(mainHwnd, pid, "Tiện ích", bringToFrontFirst: false, ct);
+        if (topItems.Count == 0)
+            return ([], openErr ?? "Không mở được menu 'Tiện ích'.");
+
+        try
+        {
+            var nodes = await Task.Run(() =>
+            {
+                var list = new List<UiaTienIchNode>();
+                var seenTop = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var item in topItems)
+                {
+                    if (!seenTop.Add(item.NormalizedName))
+                        continue;
+
+                    var children = new List<UiaTienIchNode>();
+                    try
+                    {
+                        if (item.Element.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out object? expObj)
+                            && expObj is ExpandCollapsePattern ep
+                            && ep.Current.ExpandCollapseState != ExpandCollapseState.LeafNode)
+                        {
+                            ep.Expand();
+                            Thread.Sleep(150);
+
+                            var subItems = item.Element.FindAll(TreeScope.Children,
+                                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
+
+                            // Nếu WPF đặt submenu trong PopupRoot riêng thuộc cùng PID -> quét thêm popup mới
+                            if (subItems.Count == 0)
+                            {
+                                var allNow = ScanProcessMenuItems(pid, mainHwnd);
+                                foreach (var sub in allNow)
+                                {
+                                    if (!seenTop.Contains(sub.NormalizedName)
+                                        && !topItems.Any(t => string.Equals(t.NormalizedName, sub.NormalizedName, StringComparison.OrdinalIgnoreCase)))
+                                    {
+                                        children.Add(new UiaTienIchNode(sub.DisplayName, sub.NormalizedName, []));
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                foreach (AutomationElement subEl in subItems)
+                                {
+                                    try
+                                    {
+                                        string disp = ExtractDisplayName(subEl);
+                                        string norm = ProcessWindowScanner.NormalizeControlText(disp);
+                                        if (!string.IsNullOrWhiteSpace(norm))
+                                            children.Add(new UiaTienIchNode(disp, norm, []));
+                                    }
+                                    catch { }
+                                }
+                            }
+
+                            try { ep.Collapse(); Thread.Sleep(50); } catch { }
+                        }
+                    }
+                    catch { }
+
+                    list.Add(new UiaTienIchNode(item.DisplayName, item.NormalizedName, children));
+                }
+
+                return list;
+            }, ct);
+
+            return (nodes, null);
+        }
+        finally
+        {
+            // Đóng menu mẫu sạch sẽ bằng Esc
+            try
+            {
+                IntPtr vkEsc = (IntPtr)(int)Keys.Escape;
+                User32.PostMessage(mainHwnd, User32.WM_KEYDOWN, vkEsc, User32.MakeKeyLParam(Keys.Escape, false));
+                await Task.Delay(25, CancellationToken.None);
+                User32.PostMessage(mainHwnd, User32.WM_KEYUP, vkEsc, User32.MakeKeyLParam(Keys.Escape, true));
+            }
+            catch { }
+        }
+    }
+
+    private static bool IsExpandInventory5SlotsAction(TienIchActionSpec action)
+    {
+        return action.TargetNormalizedName.Contains("Mở thêm 5 ô thùng đồ", StringComparison.OrdinalIgnoreCase)
+            || action.TargetNormalizedName.Contains("5 ô thùng đồ", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Đọc chỉ số X/Y (số đồ hiện tại / sức chứa tối đa) từ tab "Thùng đồ (X/Y)" trên tiến trình Alla AI.
+    /// </summary>
+    public static bool TryReadInventoryCapacity(IntPtr mainHwnd, out int used, out int capacity, out string rawTabText)
+    {
+        used = 0;
+        capacity = 0;
+        rawTabText = string.Empty;
+
+        if (!User32.IsWindow(mainHwnd))
+            return false;
+
+        try
+        {
+            AutomationElement? root = AutomationElement.FromHandle(mainHwnd);
+            if (root is null)
+                return false;
+
+            var tabCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem);
+            var tabs = root.FindAll(TreeScope.Descendants, tabCond);
+
+            foreach (AutomationElement tab in tabs)
+            {
+                try
+                {
+                    string disp = ExtractDisplayName(tab);
+                    string norm = ProcessWindowScanner.NormalizeControlText(disp);
+                    if (!norm.Contains("Thùng đồ", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    rawTabText = norm;
+                    var match = System.Text.RegularExpressions.Regex.Match(norm, @"(\d+)\s*/\s*(\d+)");
+                    if (match.Success
+                        && int.TryParse(match.Groups[1].Value, out used)
+                        && int.TryParse(match.Groups[2].Value, out capacity)
+                        && capacity > 0)
+                    {
+                        return true;
+                    }
+                }
+                catch { }
+            }
+        }
+        catch (Exception ex)
+        {
+            DebugLogger.Debug($"TryReadInventoryCapacity lỗi: {ex.Message}");
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Thực thi 1 mục trong menu "Tiện ích" (cấp 1 hoặc cấp 2) trên một tiến trình Alla AI,
+    /// hỗ trợ tự duyệt qua toàn bộ tài khoản phụ trong team nếu syncSubAccounts = true.
+    /// Riêng mục "Mở thêm 5 ô thùng đồ": kiểm tra tab "Thùng đồ (X/Y)" — nếu Y - X > 20 thì bỏ qua không mở.
+    /// </summary>
+    public static async Task<TienIchWindowResult> ExecuteTienIchActionOnWindowAsync(
+        IntPtr mainHwnd,
+        uint pid,
+        TienIchActionSpec action,
+        bool syncSubAccounts,
+        CancellationToken ct)
+    {
+        if (!User32.IsWindow(mainHwnd))
+            return new TienIchWindowResult(false, 0, 0, 0, "Cửa sổ tiến trình không còn tồn tại.");
+
+        if (User32.IsIconic(mainHwnd))
+        {
+            User32.ShowWindow(mainHwnd, User32.SW_RESTORE);
+            await Task.Delay(120, ct);
+        }
+
+        bool checkInventoryThreshold = IsExpandInventory5SlotsAction(action);
+
+        if (syncSubAccounts)
+        {
+            var teamTabs = await Task.Run(() => FindTeamMemberTabs(mainHwnd), ct);
+            if (teamTabs.Count > 0)
+            {
+                int okAcc = 0;
+                int skippedAcc = 0;
+                string? lastErr = null;
+
+                for (int t = 0; t < teamTabs.Count; t++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var tab = teamTabs[t];
+                    var (selOk, _, selErr) = await SelectTabElementAsync(mainHwnd, tab.Element, tab.NormalizedName, ct);
+                    if (!selOk)
+                    {
+                        lastErr = $"[{tab.NormalizedName}] {selErr}";
+                        continue;
+                    }
+
+                    await Task.Delay(140, ct);
+
+                    if (checkInventoryThreshold)
+                    {
+                        var (shouldOpen, reason) = await Task.Run(() => EvaluateExpandInventoryRule(mainHwnd), ct);
+                        if (!shouldOpen)
+                        {
+                            skippedAcc++;
+                            DebugLogger.Info($"[Tiện ích - Mở 5 ô] PID={pid} [{tab.NormalizedName}]: BỎ QUA -> {reason}");
+                            continue;
+                        }
+                        DebugLogger.Info($"[Tiện ích - Mở 5 ô] PID={pid} [{tab.NormalizedName}]: THỎA ĐIỀU KIỆN -> {reason}");
+                    }
+
+                    var (actOk, _, actErr) = await ExecuteSingleTienIchActionAsync(mainHwnd, pid, action, ct);
+                    if (actOk)
+                    {
+                        okAcc++;
+                    }
+                    else
+                    {
+                        lastErr = $"[{tab.NormalizedName}] {actErr}";
+                    }
+
+                    if (t < teamTabs.Count - 1)
+                        await Task.Delay(130, ct);
+                }
+
+                // Trả lại tab đầu tiên (đội trưởng) sau khi chạy xong cả team
+                try
+                {
+                    await SelectTabElementAsync(mainHwnd, teamTabs[0].Element, teamTabs[0].NormalizedName, CancellationToken.None);
+                }
+                catch { }
+
+                bool allClean = (okAcc + skippedAcc) == teamTabs.Count;
+                return new TienIchWindowResult(allClean, okAcc, skippedAcc, teamTabs.Count, allClean ? null : lastErr);
+            }
+        }
+
+        await EnsureOnAnyTeamMemberTabAsync(mainHwnd, ct);
+
+        if (checkInventoryThreshold)
+        {
+            var (shouldOpen, reason) = await Task.Run(() => EvaluateExpandInventoryRule(mainHwnd), ct);
+            if (!shouldOpen)
+            {
+                DebugLogger.Info($"[Tiện ích - Mở 5 ô] PID={pid}: BỎ QUA -> {reason}");
+                return new TienIchWindowResult(true, 0, 1, 1, null);
+            }
+            DebugLogger.Info($"[Tiện ích - Mở 5 ô] PID={pid}: THỎA ĐIỀU KIỆN -> {reason}");
+        }
+
+        var (singleOk, _, singleErr) = await ExecuteSingleTienIchActionAsync(mainHwnd, pid, action, ct);
+        return new TienIchWindowResult(singleOk, singleOk ? 1 : 0, 0, 1, singleErr);
+    }
+
+    private static (bool ShouldOpen, string Reason) EvaluateExpandInventoryRule(IntPtr mainHwnd)
+    {
+        if (!TryReadInventoryCapacity(mainHwnd, out int used, out int capacity, out string rawTab))
+        {
+            string info = string.IsNullOrWhiteSpace(rawTab) ? "không tìm thấy tab Thùng đồ" : $"'{rawTab}' chưa có số X/Y";
+            return (false, info);
+        }
+
+        int freeSlots = capacity - used;
+        if (freeSlots > 20)
+            return (false, $"'{rawTab}' còn trống {freeSlots} > 20 ô");
+
+        return (true, $"'{rawTab}' còn trống {freeSlots} <= 20 ô");
+    }
+
+    private static async Task<(bool Ok, string MethodUsed, string? Error)> ExecuteSingleTienIchActionAsync(
+        IntPtr mainHwnd,
+        uint pid,
+        TienIchActionSpec action,
+        CancellationToken ct)
+    {
+        var (topItems, openErr) = await OpenButtonMenuAndScanItemsAsync(mainHwnd, pid, "Tiện ích", bringToFrontFirst: false, ct);
+        if (topItems.Count == 0)
+            return (false, "Tiện ích", openErr ?? "Không mở được menu 'Tiện ích'.");
+
+        // Trường hợp 1: Mục cấp 1 (không có Parent)
+        if (string.IsNullOrWhiteSpace(action.ParentNormalizedName))
+        {
+            var match = FindMenuItemByNormalizedText(topItems, action.TargetNormalizedName);
+            if (match is null)
+                return (false, "Tiện ích", $"Không tìm thấy mục '{action.TargetNormalizedName}' trong menu Tiện ích.");
+
+            return await ActivateMenuItemAsync(match, ct);
+        }
+
+        // Trường hợp 2: Mục cấp 2 (Parent -> Child, vd: Nhà trọ -> ...)
+        var parentItem = FindMenuItemByNormalizedText(topItems, action.ParentNormalizedName);
+        if (parentItem is null)
+            return (false, "Tiện ích", $"Không tìm thấy nhóm '{action.ParentNormalizedName}' trong menu Tiện ích.");
+
+        try
+        {
+            if (parentItem.Element.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out object? expObj)
+                && expObj is ExpandCollapsePattern ep)
+            {
+                await Task.Run(() => ep.Expand(), ct);
+                await Task.Delay(160, ct);
+            }
+            else
+            {
+                // Dự phòng hover vào mục cha để WPF bung submenu
+                Rect pr = parentItem.BoundingRect;
+                if (!pr.IsEmpty && User32.IsWindow(parentItem.PopupHwnd))
+                {
+                    var pt = new User32.POINT { X = (int)(pr.Left + pr.Width / 2.0), Y = (int)(pr.Top + pr.Height / 2.0) };
+                    if (User32.ScreenToClient(parentItem.PopupHwnd, ref pt))
+                        User32.PostMessage(parentItem.PopupHwnd, User32.WM_MOUSEMOVE, IntPtr.Zero, User32.MakeLParam(pt.X, pt.Y));
+                    await Task.Delay(180, ct);
+                }
+            }
+
+            // Quét tìm mục con (cả trong Children của parentItem lẫn popup mới của PID)
+            UiaMenuItemMatch? childMatch = await Task.Run(() =>
+            {
+                var directChildren = new List<UiaMenuItemMatch>();
+                try
+                {
+                    var found = parentItem.Element.FindAll(TreeScope.Children,
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
+                    int idx = 0;
+                    foreach (AutomationElement el in found)
+                    {
+                        try
+                        {
+                            string disp = ExtractDisplayName(el);
+                            string norm = ProcessWindowScanner.NormalizeControlText(disp);
+                            if (string.IsNullOrWhiteSpace(norm)) continue;
+                            directChildren.Add(new UiaMenuItemMatch(el, parentItem.PopupHwnd, disp, norm, el.Current.AutomationId ?? string.Empty, el.Current.BoundingRectangle, idx++));
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+
+                var m = FindMenuItemByNormalizedText(directChildren, action.TargetNormalizedName);
+                if (m is not null)
+                    return m;
+
+                // Fallback: quét toàn bộ popup MenuItem thuộc PID
+                var allPopupItems = ScanProcessMenuItems(pid, mainHwnd);
+                return FindMenuItemByNormalizedText(allPopupItems, action.TargetNormalizedName);
+            }, ct);
+
+            if (childMatch is null)
+                return (false, "Tiện ích", $"Không tìm thấy mục con '{action.TargetNormalizedName}' trong '{action.ParentNormalizedName}'.");
+
+            return await ActivateMenuItemAsync(childMatch, ct);
+        }
+        catch (Exception ex)
+        {
+            return (false, "Tiện ích", $"Lỗi thao tác '{action.FullDisplayLabel}': {ex.Message}");
+        }
+    }
+
+    private static UiaMenuItemMatch? FindMenuItemByNormalizedText(IReadOnlyList<UiaMenuItemMatch> items, string targetNorm)
+    {
+        if (items.Count == 0 || string.IsNullOrWhiteSpace(targetNorm))
+            return null;
+
+        var exact = items.FirstOrDefault(x => string.Equals(x.NormalizedName, targetNorm, StringComparison.OrdinalIgnoreCase));
+        if (exact is not null)
+            return exact;
+
+        if (targetNorm.Length >= 4)
+        {
+            return items.FirstOrDefault(x =>
+                x.NormalizedName.Contains(targetNorm, StringComparison.OrdinalIgnoreCase)
+                || targetNorm.Contains(x.NormalizedName, StringComparison.OrdinalIgnoreCase));
+        }
 
         return null;
     }

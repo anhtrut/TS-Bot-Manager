@@ -94,6 +94,7 @@ public sealed class MainForm : Form
     private Button _btnAllaSpecial = null!;
     private Button _btnAllaAllMenu = null!;
     private Button _btnAllaFlow = null!;
+    private Button _btnAllaTienIch = null!;
     private Button _btnAllaSettingAuto = null!;
     private Button _btnAllaScriptTrain = null!;
     private Button _btnAllaQuickSaveF2 = null!;
@@ -973,24 +974,28 @@ public sealed class MainForm : Form
         secondRowGrid.Controls.Add(_btnAllaShop, 3, 0);
         panel.Controls.Add(secondRowGrid, 0, 1);
 
-        // Hàng 3: Tất cả | Flow | Setting Tự Động | Script Train
+        // Hàng 3: Tất cả | Flow | Tiện ích | Setting Tự Động | Script Train
         var thirdRowGrid = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             Height = 32,
-            ColumnCount = 4,
+            ColumnCount = 5,
             Margin = new Padding(0)
         };
-        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 21));
-        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20));
-        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 31));
-        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 28));
+        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 17));
+        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 15));
+        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 18));
+        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 27));
+        thirdRowGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 23));
 
         _btnAllaAllMenu = MakeCoreAllaButton("Tất cả", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
         _btnAllaAllMenu.Margin = new Padding(0, 0, 4, 0);
 
         _btnAllaFlow = MakeCoreAllaButton("Flow", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
         _btnAllaFlow.Margin = new Padding(2, 0, 4, 0);
+
+        _btnAllaTienIch = MakeCoreAllaButton("Tiện ích", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
+        _btnAllaTienIch.Margin = new Padding(2, 0, 4, 0);
 
         _btnAllaSettingAuto = MakeCoreAllaButton("Setting Tự Động", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
         _btnAllaSettingAuto.Margin = new Padding(2, 0, 4, 0);
@@ -1002,8 +1007,9 @@ public sealed class MainForm : Form
 
         thirdRowGrid.Controls.Add(_btnAllaAllMenu, 0, 0);
         thirdRowGrid.Controls.Add(_btnAllaFlow, 1, 0);
-        thirdRowGrid.Controls.Add(_btnAllaSettingAuto, 2, 0);
-        thirdRowGrid.Controls.Add(_btnAllaScriptTrain, 3, 0);
+        thirdRowGrid.Controls.Add(_btnAllaTienIch, 2, 0);
+        thirdRowGrid.Controls.Add(_btnAllaSettingAuto, 3, 0);
+        thirdRowGrid.Controls.Add(_btnAllaScriptTrain, 4, 0);
         panel.Controls.Add(thirdRowGrid, 0, 2);
 
         return panel;
@@ -1122,6 +1128,7 @@ public sealed class MainForm : Form
         _btnAllaSpecial.Click += async (_, _) => await ExecuteSpecialSequenceAsync();
         _btnAllaAllMenu.Click += async (_, _) => await ToggleAllMenuMirrorAsync();
         _btnAllaFlow.Click += (_, _) => ShowFlowDropdownMenu();
+        _btnAllaTienIch.Click += (_, _) => OpenTienIchSyncDialog();
         _btnAllaSettingAuto.Click += async (_, _) => await ToggleSettingAutoMirrorAsync();
         _btnAllaScriptTrain.Click += (_, _) => OpenScriptTrainSyncDialog();
         _btnAllaQuickSaveF2.Click += async (_, _) => await ExecuteQuickSaveF2Async();
@@ -3626,6 +3633,28 @@ public sealed class MainForm : Form
         dlg.ShowDialog(this);
     }
 
+    private void OpenTienIchSyncDialog()
+    {
+        if (!EnsureControllingActive())
+            return;
+
+        var targets = GetControlledWindows();
+        if (targets.Count == 0)
+        {
+            SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để mở 'Tiện ích'.", ThemeColors.Warning);
+            return;
+        }
+
+        _mirrorService.StopActiveSession(silent: true);
+
+        using var dlg = new TienIchSyncForm(
+            targets,
+            () => (int)_numWindowDelayMs.Value,
+            (msg, col) => SetStatus(msg, col));
+
+        dlg.ShowDialog(this);
+    }
+
     private void ToggleAllaButtons(bool enabled)
     {
         _btnAllaLogAll.Enabled = enabled;
@@ -3636,6 +3665,7 @@ public sealed class MainForm : Form
         _btnAllaSpecial.Enabled = enabled;
         _btnAllaAllMenu.Enabled = enabled;
         _btnAllaFlow.Enabled = enabled;
+        _btnAllaTienIch.Enabled = enabled;
         _btnAllaSettingAuto.Enabled = enabled;
         _btnAllaScriptTrain.Enabled = enabled;
         _btnAllaQuickSaveF2.Enabled = enabled;
