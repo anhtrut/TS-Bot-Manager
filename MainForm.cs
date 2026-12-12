@@ -27,7 +27,20 @@ public sealed class MainForm : Form
     private List<WindowInfo> _allWindows = [];
     private List<WindowInfo> _filteredWindows = [];
     private List<string> _configBankFiles = [];
+    private string _configBankFolderPath = string.Empty;
+    private bool _isManualConfigSelection;
+    private List<string> _selectedManualConfigFiles = [];
     private List<RotationScheduleSlot> _rotationSlots = [];
+
+    // Điều khiển theo nhóm (Nhóm 1, 2, 3...)
+    private sealed class ProcessGroup
+    {
+        public int GroupNumber { get; init; }
+        public List<IntPtr> Hwnds { get; set; } = [];
+    }
+    private readonly List<ProcessGroup> _processGroups = [];
+    private int? _activeGroupNumber;
+    private readonly ToolTip _groupToolTip = new();
     private bool _isBindingGrid;
     private bool _isBatchLaunching;
     private bool _isControlling;
@@ -57,6 +70,8 @@ public sealed class MainForm : Form
     private SectionCard _cardSection1 = null!;
     private SectionCard _cardSection2 = null!;
     private SectionCard _cardSection3 = null!;
+    private bool _isStartupSweepRunning;
+    private bool _userToggledSection1Manually;
 
     // Khu vực 1: Khởi chạy ứng dụng
     private TextBox _txtExePath = null!;
@@ -68,12 +83,16 @@ public sealed class MainForm : Form
     private Button _btnStopLaunch = null!;
     private ProgressBar _launchProgress = null!;
 
-    // Khu vực 2: Tiến trình & Danh sách cửa sổ
+    // Khu vực 1: Tiến trình, Tạo Nhóm & Danh sách cửa sổ
     private Button _btnScanProcesses = null!;
     private Button _btnSelectAll = null!;
     private Button _btnUnselectAll = null!;
     private Button _btnToggleControl = null!;
+    private Button _btnCreateGroup = null!;
     private CheckBox _chkOnlyAllaAi = null!;
+    private Panel _groupBarPanel = null!;
+    private FlowLayoutPanel _groupButtonsFlow = null!;
+    private Label _lblActiveGroupHint = null!;
     private ModernDataGridView _gridWindows = null!;
 
     // Khu vực 3: Điều khiển cửa sổ (gọn, hiện đại)
@@ -87,9 +106,10 @@ public sealed class MainForm : Form
     private NumericUpDown _numWindowDelayMs = null!;
     private NumericUpDown _numLogAllDelaySec = null!;
 
-    // Config Bank (.ini)
+    // Config Bank (.ini): hỗ trợ chọn cả thư mục hoặc chọn từng file theo số lượng
     private TextBox _txtConfigBankDir = null!;
     private Button _btnBrowseConfigBank = null!;
+    private Button _btnPickConfigFiles = null!;
 
     // Các nút mô phỏng trọng tâm của Alla AI
     private Button _btnAllaLogAll = null!;
@@ -154,7 +174,11 @@ public sealed class MainForm : Form
             }
         };
 
-        Activated += (_, _) => EnsureControlledWindowsBelowBotManager();
+        Activated += (_, _) =>
+        {
+            WindowController.ClearUserManuallyViewing();
+            EnsureControlledWindowsBelowBotManager();
+        };
 
         FormClosing += (_, _) =>
         {
@@ -173,63 +197,63 @@ public sealed class MainForm : Form
     private void InitializeWindow()
     {
         Text = $"Bot Manager {AppVersion}";
-        Size = new Size(1260, 860);
-        MinimumSize = new Size(640, 520);
+        Size = new Size(760, 680);
+        MinimumSize = new Size(580, 420);
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Segoe UI", 9.25f);
         BackColor = ThemeColors.PageBackground;
         ForeColor = ThemeColors.TextPrimary;
         Icon = SystemIcons.Application;
-        AutoScroll = true;
+        AutoScroll = false;
     }
 
     private void BuildLayout()
     {
         var header = BuildHeaderBar();
         var statusBar = BuildStatusBar();
-        var scheduleContainer = BuildScheduleContainer();
 
-        var mainSplit = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            Padding = new Padding(12, 10, 12, 8),
-            ColumnCount = 2,
-            RowCount = 1,
-            BackColor = ThemeColors.PageBackground
-        };
-        mainSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
-        mainSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
-        mainSplit.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-
-        // CỘT TRÁI (gộp chung Khởi chạy ứng dụng & Chọn tiến trình để tiết kiệm không gian)
-        var leftScrollPanel = new Panel
+        // Bố cục 1 cột dọc gọn gàng (Khu vực 1 -> Khu vực 2 -> Khu vực 3) thân thiện VPS / điều khiển qua điện thoại.
+        // Mặc định cả 3 khu vực đều thu gọn; sau hoạt ảnh quét tiêu đề khi mở app lần đầu sẽ tự sổ Khu vực 1 ra.
+        var mainScrollPanel = new Panel
         {
             Dock = DockStyle.Fill,
             AutoScroll = true,
-            Margin = new Padding(0, 0, 8, 0)
+            BackColor = ThemeColors.PageBackground,
+            Padding = new Padding(10, 8, 10, 8)
         };
 
-        var leftCard = BuildCombinedLaunchAndProcessSection();
-        leftCard.MinimumSize = new Size(420, 420);
-        leftScrollPanel.Controls.Add(leftCard);
-
-        // CỘT PHẢI (có cuộn lăn khi thu nhỏ): Điều khiển bot
-        var rightScrollPanel = new Panel
+        var stackLayout = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill,
-            AutoScroll = true,
-            Margin = new Padding(0)
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = ThemeColors.PageBackground,
+            Margin = new Padding(0),
+            Padding = new Padding(0)
+        };
+        stackLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        stackLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        stackLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        stackLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var section1Card = BuildCombinedLaunchAndProcessSection();
+        var section2Card = BuildWindowControlSection();
+        var section3Card = BuildScheduleSectionCard();
+
+        section1Card.CollapsedChanged += (_, _) =>
+        {
+            if (_isStartupSweepRunning)
+                _userToggledSection1Manually = true;
         };
 
-        var controlCard = BuildWindowControlSection();
-        controlCard.MinimumSize = new Size(340, 260);
-        rightScrollPanel.Controls.Add(controlCard);
+        stackLayout.Controls.Add(section1Card, 0, 0);
+        stackLayout.Controls.Add(section2Card, 0, 1);
+        stackLayout.Controls.Add(section3Card, 0, 2);
+        mainScrollPanel.Controls.Add(stackLayout);
 
-        mainSplit.Controls.Add(leftScrollPanel, 0, 0);
-        mainSplit.Controls.Add(rightScrollPanel, 1, 0);
-
-        Controls.Add(mainSplit);
-        Controls.Add(scheduleContainer);
+        Controls.Add(mainScrollPanel);
         Controls.Add(statusBar);
         Controls.Add(header);
     }
@@ -376,26 +400,41 @@ public sealed class MainForm : Form
 
     /// <summary>
     /// Hiệu ứng vệt xanh quét ngang tiêu đề lần lượt qua Khu vực 1 -> 2 -> 3 khi mở app lần đầu.
+    /// Sau khi quét xong qua các tiêu đề khu vực sẽ tự động sổ Khu vực 1 ra.
     /// </summary>
     private async Task RunStartupSectionGuideSweepAsync()
     {
+        _isStartupSweepRunning = true;
         try
         {
-            await Task.Delay(260);
+            await Task.Delay(240);
             if (IsDisposed) return;
-            await _cardSection1.PlayHeaderSweepAsync(1000);
+            await _cardSection1.PlayHeaderSweepAsync(760);
+
+            if (IsDisposed) return;
+            await Task.Delay(80);
+            if (IsDisposed) return;
+            await _cardSection2.PlayHeaderSweepAsync(760);
+
+            if (IsDisposed) return;
+            await Task.Delay(80);
+            if (IsDisposed) return;
+            await _cardSection3.PlayHeaderSweepAsync(760);
 
             if (IsDisposed) return;
             await Task.Delay(120);
             if (IsDisposed) return;
-            await _cardSection2.PlayHeaderSweepAsync(1000);
 
-            if (IsDisposed) return;
-            await Task.Delay(120);
-            if (IsDisposed) return;
-            await _cardSection3.PlayHeaderSweepAsync(1000);
+            if (!_userToggledSection1Manually && _cardSection1.IsCollapsed)
+            {
+                _cardSection1.SetCollapsed(false);
+            }
         }
         catch { }
+        finally
+        {
+            _isStartupSweepRunning = false;
+        }
     }
 
     private Panel BuildStatusBar()
@@ -422,10 +461,12 @@ public sealed class MainForm : Form
         _lblScheduleCountdown = new Label
         {
             Dock = DockStyle.Right,
-            Width = 370,
+            AutoSize = true,
+            MaximumSize = new Size(320, 30),
+            Padding = new Padding(8, 0, 0, 0),
             Text = "Lịch hẹn: Không có",
             ForeColor = ThemeColors.TextSecondary,
-            Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
             TextAlign = ContentAlignment.MiddleRight
         };
 
@@ -435,17 +476,8 @@ public sealed class MainForm : Form
         return bar;
     }
 
-    private Panel BuildScheduleContainer()
+    private SectionCard BuildScheduleSectionCard()
     {
-        var wrapper = new Panel
-        {
-            Dock = DockStyle.Bottom,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = ThemeColors.PageBackground,
-            Padding = new Padding(12, 0, 12, 8)
-        };
-
         // Khu vực 3 mặc định luôn thu nhỏ khi mở ứng dụng
         _cardSection3 = new SectionCard("3. TỰ ĐỘNG THAY TEAM THEO LỊCH TRÌNH", ThemeColors.Primary, fillBody: false, collapsible: true, startCollapsed: true)
         {
@@ -459,34 +491,59 @@ public sealed class MainForm : Form
         {
             Dock = DockStyle.Top,
             AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 1,
-            RowCount = 3
+            RowCount = 4,
+            Margin = new Padding(0)
         };
-        rotLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        rotLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        for (int r = 0; r < 4; r++)
+            rotLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        // Thanh thêm mốc luân phiên
-        var rotBar = new TableLayoutPanel
+        // Hàng 1: Đường dẫn thư mục Config Bank (full width gọn cho VPS/Mobile)
+        var rotDirRow = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 32,
-            ColumnCount = 9,
+            Height = 28,
+            ColumnCount = 3,
+            Margin = new Padding(0, 0, 0, 5)
+        };
+        rotDirRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        rotDirRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        rotDirRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 98));
+
+        _txtRotConfigBankDir = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            PlaceholderText = "Chọn hoặc kéo thả thư mục Config Bank (các mốc phải khác nhau)...",
+            AllowDrop = true,
+            Margin = new Padding(4, 2, 5, 0)
+        };
+
+        _btnBrowseRotDir = ButtonStyler.CreateSecondary("Chọn thư mục", 25);
+        _btnBrowseRotDir.Font = new Font("Segoe UI", 8.25f, FontStyle.Bold);
+        _btnBrowseRotDir.Dock = DockStyle.Fill;
+        _btnBrowseRotDir.Margin = new Padding(0, 1, 0, 1);
+
+        rotDirRow.Controls.Add(MakeFieldLabel("Config Bank:"), 0, 0);
+        rotDirRow.Controls.Add(_txtRotConfigBankDir, 1, 0);
+        rotDirRow.Controls.Add(_btnBrowseRotDir, 2, 0);
+
+        // Hàng 2: Chọn Giờ : Phút + các nút Thêm lịch / Xóa / Bật hẹn giờ
+        var rotBar = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = true,
             Margin = new Padding(0, 0, 0, 4)
         };
-        rotBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); // Label Giờ
-        rotBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 58)); // Hour
-        rotBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); // :
-        rotBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 58)); // Minute
-        rotBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100)); // Dir TextBox
-        rotBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 96)); // Browse
-        rotBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 92)); // Add
-        rotBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76)); // Remove
-        rotBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 118)); // Toggle Bật/Hủy
 
         _cmbRotHour = new ComboBox
         {
             DropDownStyle = ComboBoxStyle.DropDownList,
-            Dock = DockStyle.Fill,
-            Margin = new Padding(2, 3, 2, 0)
+            Width = 54,
+            Margin = new Padding(2, 2, 2, 0)
         };
         for (int h = 0; h <= 24; h++)
             _cmbRotHour.Items.Add(h.ToString("00"));
@@ -495,52 +552,31 @@ public sealed class MainForm : Form
         _cmbRotMinute = new ComboBox
         {
             DropDownStyle = ComboBoxStyle.DropDownList,
-            Dock = DockStyle.Fill,
-            Margin = new Padding(2, 3, 6, 0)
+            Width = 54,
+            Margin = new Padding(2, 2, 8, 0)
         };
         for (int m = 0; m <= 60; m++)
             _cmbRotMinute.Items.Add(m.ToString("00"));
         _cmbRotMinute.SelectedIndex = DateTime.Now.Minute;
 
-        _txtRotConfigBankDir = new TextBox
-        {
-            Dock = DockStyle.Fill,
-            PlaceholderText = "Chọn hoặc kéo thả thư mục Config Bank (các mốc phải khác nhau)...",
-            AllowDrop = true,
-            Margin = new Padding(0, 3, 6, 0)
-        };
+        _btnAddRotSlot = MakeCompactControlButton("➕ Thêm lịch", ThemeColors.Primary, Color.White, ThemeColors.PrimaryHover);
+        _btnRemoveRotSlot = MakeCompactControlButton("🗑 Xóa", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary, ThemeColors.SecondaryBtnHover, hasBorder: true);
+        _btnToggleRotation = MakeCompactControlButton("▶ Bật hẹn giờ", ThemeColors.Success, Color.White, ThemeColors.PrimaryHover);
 
-        _btnBrowseRotDir = ButtonStyler.CreateSecondary("Chọn thư mục", 28);
-        _btnBrowseRotDir.Dock = DockStyle.Fill;
-        _btnBrowseRotDir.Margin = new Padding(0, 1, 4, 1);
+        rotBar.Controls.Add(MakeFieldLabel("Giờ (24h):"));
+        rotBar.Controls.Add(_cmbRotHour);
+        rotBar.Controls.Add(MakeFieldLabel(":"));
+        rotBar.Controls.Add(_cmbRotMinute);
+        rotBar.Controls.Add(_btnAddRotSlot);
+        rotBar.Controls.Add(_btnRemoveRotSlot);
+        rotBar.Controls.Add(_btnToggleRotation);
 
-        _btnAddRotSlot = ButtonStyler.CreatePrimary("➕ Thêm lịch", 28);
-        _btnAddRotSlot.Dock = DockStyle.Fill;
-        _btnAddRotSlot.Margin = new Padding(0, 1, 4, 1);
-
-        _btnRemoveRotSlot = ButtonStyler.CreateSecondary("🗑 Xóa", 28);
-        _btnRemoveRotSlot.Dock = DockStyle.Fill;
-        _btnRemoveRotSlot.Margin = new Padding(0, 1, 6, 1);
-
-        _btnToggleRotation = ButtonStyler.CreateSuccess("▶ Bật hẹn giờ", 28);
-        _btnToggleRotation.Dock = DockStyle.Fill;
-        _btnToggleRotation.Margin = new Padding(0, 1, 0, 1);
-
-        rotBar.Controls.Add(MakeFieldLabel("Giờ (24h):"), 0, 0);
-        rotBar.Controls.Add(_cmbRotHour, 1, 0);
-        rotBar.Controls.Add(MakeFieldLabel(":"), 2, 0);
-        rotBar.Controls.Add(_cmbRotMinute, 3, 0);
-        rotBar.Controls.Add(_txtRotConfigBankDir, 4, 0);
-        rotBar.Controls.Add(_btnBrowseRotDir, 5, 0);
-        rotBar.Controls.Add(_btnAddRotSlot, 6, 0);
-        rotBar.Controls.Add(_btnRemoveRotSlot, 7, 0);
-        rotBar.Controls.Add(_btnToggleRotation, 8, 0);
-
-        // Tùy chọn Đặc biệt riêng cho từng mốc lịch (mặc định tắt lại sau khi thêm lịch)
+        // Hàng 3: Tùy chọn Đặc biệt riêng cho từng mốc lịch (mặc định tắt lại sau khi thêm lịch)
         var rotSpecialRow = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             WrapContents = true,
             Margin = new Padding(0, 0, 0, 4)
         };
@@ -562,15 +598,15 @@ public sealed class MainForm : Form
             Value = 3,
             Width = 54,
             Enabled = false,
-            Margin = new Padding(0, 1, 10, 0)
+            Margin = new Padding(0, 1, 8, 0)
         };
 
         rotSpecialRow.Controls.Add(_chkRotUseSpecial);
-        rotSpecialRow.Controls.Add(MakeFieldLabel("SL tiến trình:"));
+        rotSpecialRow.Controls.Add(MakeFieldLabel("SL:"));
         rotSpecialRow.Controls.Add(_numRotSpecialCount);
         rotSpecialRow.Controls.Add(new Label
         {
-            Text = "(Mặc định tự tắt sau khi bấm 'Thêm lịch' — chỉ áp dụng riêng cho mốc có chọn)",
+            Text = "(Tự tắt sau khi bấm Thêm lịch)",
             AutoSize = true,
             ForeColor = ThemeColors.TextSecondary,
             Font = new Font("Segoe UI", 8f, FontStyle.Italic),
@@ -580,80 +616,98 @@ public sealed class MainForm : Form
         _gridRotationSlots = new ModernDataGridView
         {
             Dock = DockStyle.Top,
-            Height = 82
+            Height = 92
         };
         _gridRotationSlots.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "ColRotOrder",
             HeaderText = "#",
-            Width = 34,
+            Width = 30,
             ReadOnly = true
         });
         _gridRotationSlots.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "ColRotTime",
-            HeaderText = "Giờ chạy (24h)",
-            Width = 96,
+            HeaderText = "Giờ",
+            Width = 62,
             ReadOnly = true
         });
         _gridRotationSlots.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "ColRotDir",
-            HeaderText = "Thư mục Config Bank (phải khác nhau)",
+            HeaderText = "Thư mục Config Bank",
             AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill,
-            MinimumWidth = 200,
+            MinimumWidth = 140,
             ReadOnly = true
         });
         _gridRotationSlots.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "ColRotCount",
-            HeaderText = "Số file .ini",
-            Width = 78,
+            HeaderText = "File .ini",
+            Width = 64,
             ReadOnly = true
         });
         _gridRotationSlots.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "ColRotSpecial",
             HeaderText = "Đặc biệt",
-            Width = 92,
+            Width = 82,
             ReadOnly = true
         });
         _gridRotationSlots.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "ColRotStatus",
             HeaderText = "Trạng thái",
-            Width = 155,
+            Width = 115,
             ReadOnly = true
         });
 
-        rotLayout.Controls.Add(rotBar, 0, 0);
-        rotLayout.Controls.Add(rotSpecialRow, 0, 1);
-        rotLayout.Controls.Add(_gridRotationSlots, 0, 2);
+        rotLayout.Controls.Add(rotDirRow, 0, 0);
+        rotLayout.Controls.Add(rotBar, 0, 1);
+        rotLayout.Controls.Add(rotSpecialRow, 0, 2);
+        rotLayout.Controls.Add(_gridRotationSlots, 0, 3);
 
         card.Body.Controls.Add(rotLayout);
-        wrapper.Controls.Add(card);
-        return wrapper;
+        return card;
     }
 
     private SectionCard BuildCombinedLaunchAndProcessSection()
     {
-        _cardSection1 = new SectionCard("1. CHỌN TIẾN TRÌNH ĐIỀU KHIỂN", ThemeColors.Primary, fillBody: true, collapsible: true)
+        // Mặc định thu gọn lúc mở app; sau hoạt ảnh quét tiêu đề sẽ tự động sổ Khu vực 1 ra
+        _cardSection1 = new SectionCard("1. CHỌN TIẾN TRÌNH ĐIỀU KHIỂN", ThemeColors.Primary, fillBody: false, collapsible: true, startCollapsed: true)
         {
-            Dock = DockStyle.Fill,
-            Margin = new Padding(0)
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            Margin = new Padding(0, 0, 0, 8)
         };
         var card = _cardSection1;
+
+        var bodyLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 5,
+            Margin = new Padding(0)
+        };
+        bodyLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        for (int r = 0; r < 5; r++)
+            bodyLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         // PHẦN TRÊN: Khởi chạy ứng dụng gọn nhẹ
         var launchLayout = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 1,
             RowCount = 4,
             Margin = new Padding(0)
         };
-        launchLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        launchLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        for (int r = 0; r < 4; r++)
+            launchLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         // Hàng 1: Đường dẫn file .exe
         var pathRow = new TableLayoutPanel
@@ -787,6 +841,8 @@ public sealed class MainForm : Form
         _btnSelectAll = MakeCompactControlButton("Chọn tất cả", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary, ThemeColors.SecondaryBtnHover, hasBorder: true);
         _btnUnselectAll = MakeCompactControlButton("Bỏ chọn", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary, ThemeColors.SecondaryBtnHover, hasBorder: true);
         _btnToggleControl = MakeCompactControlButton("▶ Điều khiển", ThemeColors.Success, Color.White, ThemeColors.PrimaryHover);
+        _btnCreateGroup = MakeCompactControlButton("Tạo Nhóm", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark, Color.FromArgb(219, 234, 254), hasBorder: true);
+        _btnCreateGroup.FlatAppearance.BorderColor = Color.FromArgb(147, 197, 253);
 
         _chkOnlyAllaAi = new CheckBox
         {
@@ -802,40 +858,81 @@ public sealed class MainForm : Form
         toolbar.Controls.Add(_btnSelectAll);
         toolbar.Controls.Add(_btnUnselectAll);
         toolbar.Controls.Add(_btnToggleControl);
+        toolbar.Controls.Add(_btnCreateGroup);
         toolbar.Controls.Add(_chkOnlyAllaAi);
+
+        // Khu vực nhỏ "Điều khiển nhóm" (chỉ hiện sau khi người dùng tạo ít nhất 1 nhóm: 1, 2, 3...)
+        _groupBarPanel = new Panel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Visible = false,
+            BackColor = Color.FromArgb(241, 245, 249),
+            Padding = new Padding(8, 5, 8, 5),
+            Margin = new Padding(0, 0, 0, 5)
+        };
+        _groupBarPanel.Paint += (_, e) =>
+        {
+            using var pen = new Pen(Color.FromArgb(191, 219, 254), 1);
+            e.Graphics.DrawRectangle(pen, 0, 0, _groupBarPanel.Width - 1, _groupBarPanel.Height - 1);
+        };
+
+        _groupButtonsFlow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = true,
+            BackColor = Color.Transparent,
+            Margin = new Padding(0),
+            Padding = new Padding(0)
+        };
+
+        _lblActiveGroupHint = new Label
+        {
+            AutoSize = true,
+            ForeColor = ThemeColors.PrimaryDark,
+            Font = new Font("Segoe UI", 8f, FontStyle.Italic),
+            Margin = new Padding(6, 5, 0, 0)
+        };
+
+        _groupBarPanel.Controls.Add(_groupButtonsFlow);
 
         _gridWindows = new ModernDataGridView
         {
-            Dock = DockStyle.Fill
+            Dock = DockStyle.Top,
+            Height = 195,
+            Margin = new Padding(0, 2, 0, 0)
         };
 
         _gridWindows.Columns.Add(new DataGridViewCheckBoxColumn
         {
             Name = "ColSelect",
             HeaderText = "Chọn",
-            Width = 48,
+            Width = 46,
             Resizable = DataGridViewTriState.False,
             ReadOnly = false
         });
         _gridWindows.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "ColProcess",
-            HeaderText = "Tiến trình (.exe)",
-            Width = 115,
+            HeaderText = "Tiến trình",
+            Width = 96,
             ReadOnly = true
         });
         _gridWindows.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "ColPid",
             HeaderText = "PID",
-            Width = 56,
+            Width = 54,
             ReadOnly = true
         });
         _gridWindows.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "ColStatus",
             HeaderText = "Trạng thái",
-            Width = 112,
+            Width = 104,
             ReadOnly = true
         });
         _gridWindows.Columns.Add(new DataGridViewTextBoxColumn
@@ -850,26 +947,42 @@ public sealed class MainForm : Form
         {
             Name = "ColGeometry",
             HeaderText = "Vị trí / Kích thước",
-            Width = 130,
+            Width = 122,
             ReadOnly = true
         });
 
-        card.Body.Controls.Add(_gridWindows);
-        card.Body.Controls.Add(toolbar);
-        card.Body.Controls.Add(MakeDivider());
-        card.Body.Controls.Add(launchLayout);
+        bodyLayout.Controls.Add(launchLayout, 0, 0);
+        bodyLayout.Controls.Add(MakeDivider(), 0, 1);
+        bodyLayout.Controls.Add(toolbar, 0, 2);
+        bodyLayout.Controls.Add(_groupBarPanel, 0, 3);
+        bodyLayout.Controls.Add(_gridWindows, 0, 4);
+        card.Body.Controls.Add(bodyLayout);
         return card;
     }
 
     private SectionCard BuildWindowControlSection()
     {
-        _cardSection2 = new SectionCard("2. ĐIỀU KHIỂN BOT", ThemeColors.Primary, fillBody: true, collapsible: true)
+        // Khu vực 2 nằm ngay dưới Khu vực 1 và mặc định thu gọn để giao diện gọn gàng cho VPS/Mobile
+        _cardSection2 = new SectionCard("2. ĐIỀU KHIỂN BOT", ThemeColors.Primary, fillBody: false, collapsible: true, startCollapsed: true)
         {
-            Dock = DockStyle.Fill,
-            Margin = new Padding(0)
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            Margin = new Padding(0, 0, 0, 8)
         };
         var card = _cardSection2;
-        card.Body.AutoScroll = true;
+
+        var bodyLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 5,
+            Margin = new Padding(0)
+        };
+        bodyLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        for (int r = 0; r < 5; r++)
+            bodyLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         // VÙNG A: Cài đặt Delay giữa các tiến trình & Log All (giây)
         var topActionRow = new FlowLayoutPanel
@@ -889,22 +1002,23 @@ public sealed class MainForm : Form
         topActionRow.Controls.Add(MakeFieldLabel("Log All (s):"));
         topActionRow.Controls.Add(_numLogAllDelaySec);
 
-        // VÙNG B: Thư mục Config Bank (gọn: chỉ giữ chọn thư mục)
+        // VÙNG B: Config Bank — cho phép chọn cả thư mục HOẶC chọn từng file Config theo số lượng
         var configBankRow = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             Height = 28,
-            ColumnCount = 3,
+            ColumnCount = 4,
             Margin = new Padding(0, 0, 0, 2)
         };
         configBankRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         configBankRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        configBankRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 98));
+        configBankRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 94));
+        configBankRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 92));
 
         _txtConfigBankDir = new TextBox
         {
             Dock = DockStyle.Fill,
-            PlaceholderText = "Chọn hoặc kéo thả thư mục Config Bank...",
+            PlaceholderText = "Chọn thư mục hoặc từng file .ini...",
             AllowDrop = true,
             Margin = new Padding(4, 2, 5, 0)
         };
@@ -912,21 +1026,27 @@ public sealed class MainForm : Form
         _btnBrowseConfigBank = ButtonStyler.CreateSecondary("Chọn thư mục", 25);
         _btnBrowseConfigBank.Font = new Font("Segoe UI", 8.25f, FontStyle.Bold);
         _btnBrowseConfigBank.Dock = DockStyle.Fill;
-        _btnBrowseConfigBank.Margin = new Padding(0, 1, 0, 1);
+        _btnBrowseConfigBank.Margin = new Padding(0, 1, 4, 1);
+
+        _btnPickConfigFiles = ButtonStyler.CreateSecondary("Chọn file", 25);
+        _btnPickConfigFiles.Font = new Font("Segoe UI", 8.25f, FontStyle.Bold);
+        _btnPickConfigFiles.Dock = DockStyle.Fill;
+        _btnPickConfigFiles.Margin = new Padding(0, 1, 0, 1);
 
         configBankRow.Controls.Add(MakeFieldLabel("Config Bank:"), 0, 0);
         configBankRow.Controls.Add(_txtConfigBankDir, 1, 0);
         configBankRow.Controls.Add(_btnBrowseConfigBank, 2, 0);
+        configBankRow.Controls.Add(_btnPickConfigFiles, 3, 0);
 
         // VÙNG C: Khu vực nút điều khiển Alla AI tối giản (đã bỏ tab Nhật ký Debug)
         var allaControlPanel = BuildAllaAiControlPanel();
 
-        // Trong WinForms, Dock=Top xếp từ dưới lên theo thứ tự Add
-        card.Body.Controls.Add(allaControlPanel);
-        card.Body.Controls.Add(MakeDivider());
-        card.Body.Controls.Add(configBankRow);
-        card.Body.Controls.Add(MakeDivider());
-        card.Body.Controls.Add(topActionRow);
+        bodyLayout.Controls.Add(topActionRow, 0, 0);
+        bodyLayout.Controls.Add(MakeDivider(), 0, 1);
+        bodyLayout.Controls.Add(configBankRow, 0, 2);
+        bodyLayout.Controls.Add(MakeDivider(), 0, 3);
+        bodyLayout.Controls.Add(allaControlPanel, 0, 4);
+        card.Body.Controls.Add(bodyLayout);
         return card;
     }
 
@@ -1148,6 +1268,7 @@ public sealed class MainForm : Form
         _btnSelectAll.Click += (_, _) => SetAllFilteredSelection(true);
         _btnUnselectAll.Click += (_, _) => SetAllFilteredSelection(false);
         _btnToggleControl.Click += (_, _) => ToggleControlState();
+        _btnCreateGroup.Click += (_, _) => OpenCreateGroupDialog();
         _chkOnlyAllaAi.CheckedChanged += (_, _) => ApplyFilter();
         _overlayTimer.Tick += (_, _) => TickSyncOverlays();
         _scheduleTimer.Tick += async (_, _) => await OnScheduleTimerTickAsync();
@@ -1162,8 +1283,10 @@ public sealed class MainForm : Form
         {
             if (e.RowIndex >= 0 && e.ColumnIndex != 0 && e.RowIndex < _filteredWindows.Count)
             {
-                _windowController.ExecuteWindowAction([_filteredWindows[e.RowIndex]], WindowAction.BringToFront);
-                SetStatus($"Đã đưa cửa sổ '{_filteredWindows[e.RowIndex].Title}' lên trên.", ThemeColors.Primary);
+                var targetWin = _filteredWindows[e.RowIndex];
+                WindowController.MarkUserManuallyViewing(targetWin.Hwnd);
+                _windowController.ExecuteWindowAction([targetWin], WindowAction.BringToFront);
+                SetStatus($"Đã đưa cửa sổ '{targetWin.Title}' lên trên.", ThemeColors.Primary);
             }
         };
 
@@ -1184,6 +1307,7 @@ public sealed class MainForm : Form
         _btnAllaCheckLo.Click += (_, _) => OpenCheckLoDialog();
 
         _btnBrowseConfigBank.Click += (_, _) => BrowseConfigBankFolder();
+        _btnPickConfigFiles.Click += (_, _) => PickIndividualConfigFiles();
         _txtConfigBankDir.DragEnter += (_, e) =>
         {
             if (e.Data?.GetDataPresent(DataFormats.FileDrop) == true)
@@ -1193,6 +1317,18 @@ public sealed class MainForm : Form
         {
             if (e.Data?.GetData(DataFormats.FileDrop) is string[] paths && paths.Length > 0)
             {
+                var droppedInis = paths
+                    .Where(p => File.Exists(p) && p.EndsWith(".ini", StringComparison.OrdinalIgnoreCase))
+                    .Select(Path.GetFullPath)
+                    .ToList();
+
+                if (droppedInis.Count > 0)
+                {
+                    string? parentDir = Path.GetDirectoryName(droppedInis[0]);
+                    SetManualConfigFileSelection(parentDir, droppedInis);
+                    return;
+                }
+
                 string dropped = paths[0];
                 string? dir = Directory.Exists(dropped) ? dropped : Path.GetDirectoryName(dropped);
                 if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
@@ -1536,7 +1672,11 @@ public sealed class MainForm : Form
             string savedDir = File.ReadAllText(SavedConfigBankFile).Trim().Trim('"');
             if (!string.IsNullOrEmpty(savedDir) && Directory.Exists(savedDir))
             {
+                _configBankFolderPath = savedDir;
+                _isManualConfigSelection = false;
+                _selectedManualConfigFiles.Clear();
                 _txtConfigBankDir.Text = savedDir;
+                UpdateConfigFilePickerButtonAppearance();
                 RefreshConfigBankFiles(logDetails: true);
             }
         }
@@ -1549,7 +1689,11 @@ public sealed class MainForm : Form
     private void SetConfigBankFolder(string folderPath)
     {
         string fullDir = Path.GetFullPath(folderPath.Trim().Trim('"'));
+        _configBankFolderPath = fullDir;
+        _isManualConfigSelection = false;
+        _selectedManualConfigFiles.Clear();
         _txtConfigBankDir.Text = fullDir;
+        UpdateConfigFilePickerButtonAppearance();
 
         try
         {
@@ -1561,8 +1705,97 @@ public sealed class MainForm : Form
         }
 
         RefreshConfigBankFiles(logDetails: true);
-        SetStatus($"Đã chọn Config Bank: {fullDir} ({_configBankFiles.Count} file .ini).",
+        SetStatus($"Đã chọn thư mục Config Bank: {fullDir} ({_configBankFiles.Count} file .ini).",
             _configBankFiles.Count > 0 ? ThemeColors.Success : ThemeColors.Warning);
+    }
+
+    private void SetManualConfigFileSelection(string? folderPath, List<string> selectedFiles)
+    {
+        if (!string.IsNullOrWhiteSpace(folderPath) && Directory.Exists(folderPath))
+        {
+            _configBankFolderPath = Path.GetFullPath(folderPath);
+            try { File.WriteAllText(SavedConfigBankFile, _configBankFolderPath); } catch { }
+        }
+
+        _selectedManualConfigFiles = selectedFiles
+            .Where(File.Exists)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        _isManualConfigSelection = _selectedManualConfigFiles.Count > 0;
+
+        if (_isManualConfigSelection)
+        {
+            string previewNames = string.Join(", ", _selectedManualConfigFiles.Take(4).Select(Path.GetFileName));
+            if (_selectedManualConfigFiles.Count > 4)
+                previewNames += $", ... (+{_selectedManualConfigFiles.Count - 4})";
+
+            _txtConfigBankDir.Text = $"[Đã chọn {_selectedManualConfigFiles.Count} file] {previewNames}";
+            SetStatus($"Đã chọn {_selectedManualConfigFiles.Count} file Config (.ini) để nạp riêng.", ThemeColors.Success);
+        }
+        else
+        {
+            _txtConfigBankDir.Text = _configBankFolderPath;
+        }
+
+        UpdateConfigFilePickerButtonAppearance();
+    }
+
+    private void UpdateConfigFilePickerButtonAppearance()
+    {
+        if (_btnPickConfigFiles is null)
+            return;
+
+        if (_isManualConfigSelection && _selectedManualConfigFiles.Count > 0)
+        {
+            _btnPickConfigFiles.Text = $"Chọn ({_selectedManualConfigFiles.Count})";
+            _btnPickConfigFiles.BackColor = Color.FromArgb(239, 246, 255);
+            _btnPickConfigFiles.ForeColor = ThemeColors.PrimaryDark;
+            _btnPickConfigFiles.FlatAppearance.BorderColor = ThemeColors.Primary;
+        }
+        else
+        {
+            _btnPickConfigFiles.Text = "Chọn file";
+            _btnPickConfigFiles.BackColor = ThemeColors.SecondaryBtnBg;
+            _btnPickConfigFiles.ForeColor = ThemeColors.TextPrimary;
+            _btnPickConfigFiles.FlatAppearance.BorderColor = ThemeColors.Border;
+        }
+    }
+
+    private void PickIndividualConfigFiles()
+    {
+        string initialDir = GetEffectiveConfigBankDirectory();
+        int controlledCount = _isControlling ? GetControlledWindows().Count : _allWindows.Count(w => w.IsSelected);
+
+        using var dlg = new ConfigFilePickerForm(
+            _configBankService,
+            initialDir,
+            _isManualConfigSelection ? _selectedManualConfigFiles : null,
+            controlledCount);
+
+        if (dlg.ShowDialog(this) != DialogResult.OK)
+            return;
+
+        if (dlg.UseWholeFolder)
+        {
+            if (!string.IsNullOrWhiteSpace(dlg.SelectedFolder) && Directory.Exists(dlg.SelectedFolder))
+                SetConfigBankFolder(dlg.SelectedFolder);
+        }
+        else
+        {
+            SetManualConfigFileSelection(dlg.SelectedFolder, dlg.SelectedFiles);
+        }
+    }
+
+    private string GetEffectiveConfigBankDirectory()
+    {
+        if (!string.IsNullOrWhiteSpace(_configBankFolderPath) && Directory.Exists(_configBankFolderPath))
+            return _configBankFolderPath;
+
+        string raw = _txtConfigBankDir.Text.Trim().Trim('"');
+        if (!string.IsNullOrEmpty(raw) && !raw.StartsWith("[Đã chọn", StringComparison.Ordinal) && Directory.Exists(raw))
+            return raw;
+
+        return string.Empty;
     }
 
     private bool BrowseConfigBankFolder()
@@ -1576,7 +1809,7 @@ public sealed class MainForm : Form
                 ShowNewFolderButton = false
             };
 
-            string current = _txtConfigBankDir.Text.Trim().Trim('"');
+            string current = GetEffectiveConfigBankDirectory();
             if (!string.IsNullOrEmpty(current) && Directory.Exists(current))
                 dlg.InitialDirectory = current;
 
@@ -1597,7 +1830,7 @@ public sealed class MainForm : Form
 
     private void RefreshConfigBankFiles(bool logDetails)
     {
-        string dir = _txtConfigBankDir.Text.Trim().Trim('"');
+        string dir = GetEffectiveConfigBankDirectory();
         _configBankFiles = _configBankService.ScanIniFiles(dir);
 
         if (logDetails && !string.IsNullOrEmpty(dir))
@@ -1838,11 +2071,12 @@ public sealed class MainForm : Form
 
             foreach (var win in _filteredWindows)
             {
+                string statusText = FormatWindowStatusWithGroup(win);
                 int rowIndex = _gridWindows.Rows.Add(
                     win.IsSelected,
                     win.ProcessName,
                     win.ProcessId,
-                    win.ControlStatusText,
+                    statusText,
                     win.Title,
                     win.GeometryText);
 
@@ -1884,10 +2118,16 @@ public sealed class MainForm : Form
             bool isChecked = Convert.ToBoolean(_gridWindows.Rows[e.RowIndex].Cells[0].Value);
             win.IsSelected = isChecked;
 
+            if (_activeGroupNumber.HasValue)
+            {
+                _activeGroupNumber = null;
+                RebuildGroupControlBar();
+            }
+
             if (_isControlling)
             {
                 win.IsControlled = isChecked;
-                _gridWindows.Rows[e.RowIndex].Cells["ColStatus"].Value = win.ControlStatusText;
+                _gridWindows.Rows[e.RowIndex].Cells["ColStatus"].Value = FormatWindowStatusWithGroup(win);
                 ApplyRowControlStyle(_gridWindows.Rows[e.RowIndex], win.IsControlled);
                 SyncOverlaysWithControlledWindows();
 
@@ -1901,6 +2141,12 @@ public sealed class MainForm : Form
 
     private void SetAllFilteredSelection(bool selected)
     {
+        if (_activeGroupNumber.HasValue)
+        {
+            _activeGroupNumber = null;
+            RebuildGroupControlBar();
+        }
+
         foreach (var win in _filteredWindows)
         {
             win.IsSelected = selected;
@@ -1938,6 +2184,7 @@ public sealed class MainForm : Form
         }
 
         _isControlling = true;
+        _activeGroupNumber = null;
         foreach (var win in _allWindows)
             win.IsControlled = win.IsSelected;
 
@@ -1945,10 +2192,12 @@ public sealed class MainForm : Form
         _btnToggleControl.BackColor = ThemeColors.Danger;
         _btnToggleControl.FlatAppearance.MouseOverBackColor = Color.FromArgb(185, 28, 28);
 
+        WindowController.ClearUserManuallyViewing();
         EnsureControlledWindowsBelowBotManager();
         SyncOverlaysWithControlledWindows();
         _overlayTimer.Start();
 
+        RebuildGroupControlBar();
         BindGridRows();
         UpdateBadges();
         DebugLogger.Info($"Bắt đầu điều khiển {selected.Count} cửa sổ: [{string.Join(", ", selected.Select(w => $"PID={w.ProcessId}({w.HwndHex})"))}]");
@@ -1963,6 +2212,8 @@ public sealed class MainForm : Form
             CancelAllScheduleOrSwap(logReason: "Bị hủy do người dùng bấm Dừng điều khiển.");
 
         _isControlling = false;
+        _activeGroupNumber = null;
+        WindowController.ClearUserManuallyViewing();
         _overlayTimer.Stop();
         ClearAllOverlays();
 
@@ -1973,11 +2224,335 @@ public sealed class MainForm : Form
         _btnToggleControl.BackColor = ThemeColors.Success;
         _btnToggleControl.FlatAppearance.MouseOverBackColor = Color.FromArgb(21, 128, 61);
 
+        RebuildGroupControlBar();
         BindGridRows();
         UpdateBadges();
         DebugLogger.Info("Đã dừng chế độ điều khiển.");
         SetStatus("Đã dừng điều khiển các ứng dụng.", ThemeColors.Warning);
     }
+
+    #region Điều khiển theo nhóm (Tạo Nhóm / Chuyển nhóm 1, 2, 3...)
+
+    private string FormatWindowStatusWithGroup(WindowInfo win)
+    {
+        var groupNums = _processGroups
+            .Where(g => g.Hwnds.Contains(win.Hwnd))
+            .Select(g => g.GroupNumber)
+            .OrderBy(n => n)
+            .ToList();
+
+        if (win.IsControlled)
+        {
+            if (_activeGroupNumber.HasValue && groupNums.Contains(_activeGroupNumber.Value))
+                return $"● Nhóm {_activeGroupNumber.Value}";
+            return groupNums.Count > 0
+                ? $"● ĐK (N{string.Join(",", groupNums)})"
+                : win.ControlStatusText;
+        }
+
+        return groupNums.Count > 0
+            ? $"Nhóm {string.Join(", ", groupNums)}"
+            : win.ControlStatusText;
+    }
+
+    private Dictionary<IntPtr, string> BuildExistingGroupLabelMap()
+    {
+        var map = new Dictionary<IntPtr, string>();
+        foreach (var win in _allWindows)
+        {
+            var nums = _processGroups
+                .Where(g => g.Hwnds.Contains(win.Hwnd))
+                .Select(g => g.GroupNumber)
+                .OrderBy(n => n)
+                .ToList();
+            if (nums.Count > 0)
+                map[win.Hwnd] = $"Nhóm {string.Join(", ", nums)}";
+        }
+        return map;
+    }
+
+    private void OpenCreateGroupDialog()
+    {
+        if (_filteredWindows.Count == 0)
+            RefreshProcessGrid();
+
+        if (_filteredWindows.Count == 0)
+        {
+            SetStatus("Không tìm thấy tiến trình nào để tạo nhóm. Hãy mở Alla AI hoặc bấm Quét lại.", ThemeColors.Warning);
+            return;
+        }
+
+        int nextNumber = 1;
+        while (_processGroups.Any(g => g.GroupNumber == nextNumber))
+            nextNumber++;
+
+        var existingLabels = BuildExistingGroupLabelMap();
+
+        // Gợi ý tick sẵn các tiến trình người dùng đã tick trên bảng nhưng chưa thuộc nhóm nào
+        var preChecked = _filteredWindows
+            .Where(w => w.IsSelected && !existingLabels.ContainsKey(w.Hwnd))
+            .Select(w => w.Hwnd)
+            .ToHashSet();
+
+        using var dlg = new CreateProcessGroupForm(nextNumber, _filteredWindows, existingLabels, preChecked);
+        if (dlg.ShowDialog(this) != DialogResult.OK || dlg.SelectedHwnds.Count == 0)
+            return;
+
+        _processGroups.Add(new ProcessGroup
+        {
+            GroupNumber = nextNumber,
+            Hwnds = [.. dlg.SelectedHwnds]
+        });
+        _processGroups.Sort((a, b) => a.GroupNumber.CompareTo(b.GroupNumber));
+
+        RebuildGroupControlBar();
+        BindGridRows();
+        DebugLogger.Info($"[Nhóm] Đã tạo Nhóm {nextNumber} gồm {dlg.SelectedHwnds.Count} tiến trình.");
+        SetStatus($"Đã tạo Nhóm {nextNumber} ({dlg.SelectedHwnds.Count} tiến trình). Bấm số '{nextNumber}' ở thanh Điều khiển nhóm để kích hoạt.", ThemeColors.Success);
+    }
+
+    private void EditProcessGroup(int groupNumber)
+    {
+        var group = _processGroups.FirstOrDefault(g => g.GroupNumber == groupNumber);
+        if (group is null)
+            return;
+
+        if (_filteredWindows.Count == 0)
+            RefreshProcessGrid();
+
+        var existingLabels = BuildExistingGroupLabelMap();
+        var preChecked = group.Hwnds.ToHashSet();
+
+        using var dlg = new CreateProcessGroupForm(groupNumber, _filteredWindows, existingLabels, preChecked);
+        dlg.Text = $"Chỉnh sửa Nhóm {groupNumber}";
+        if (dlg.ShowDialog(this) != DialogResult.OK || dlg.SelectedHwnds.Count == 0)
+            return;
+
+        group.Hwnds = [.. dlg.SelectedHwnds];
+        if (_activeGroupNumber == groupNumber)
+            ActivateProcessGroup(groupNumber);
+        else
+        {
+            RebuildGroupControlBar();
+            BindGridRows();
+            SetStatus($"Đã cập nhật Nhóm {groupNumber} ({group.Hwnds.Count} tiến trình).", ThemeColors.Primary);
+        }
+    }
+
+    private void ActivateProcessGroup(int groupNumber)
+    {
+        var group = _processGroups.FirstOrDefault(g => g.GroupNumber == groupNumber);
+        if (group is null)
+            return;
+
+        // Đồng bộ danh sách cửa sổ còn sống
+        var liveHwnds = group.Hwnds.Where(h => Native.User32.IsWindow(h)).ToHashSet();
+        if (liveHwnds.Count == 0)
+        {
+            SetStatus($"Các tiến trình trong Nhóm {groupNumber} đã đóng! Hãy xóa hoặc tạo lại nhóm.", ThemeColors.Warning);
+            return;
+        }
+
+        if (!liveHwnds.All(h => _allWindows.Any(w => w.Hwnd == h)))
+            RefreshProcessGrid();
+
+        var matchedWindows = _allWindows.Where(w => liveHwnds.Contains(w.Hwnd)).ToList();
+        if (matchedWindows.Count == 0)
+        {
+            SetStatus($"Không tìm thấy cửa sổ còn mở nào thuộc Nhóm {groupNumber}.", ThemeColors.Warning);
+            return;
+        }
+
+        // Hủy phiên mirror cũ nếu đang chạy trước khi đổi nhóm
+        _mirrorService.StopActiveSession(silent: true);
+
+        int? previousGroup = _activeGroupNumber;
+        _activeGroupNumber = groupNumber;
+        _isControlling = true;
+
+        // Chuyển điều khiển ĐỘC QUYỀN sang nhóm mới -> bỏ điều khiển hoàn toàn nhóm trước đó
+        foreach (var win in _allWindows)
+        {
+            bool inGroup = liveHwnds.Contains(win.Hwnd);
+            win.IsSelected = inGroup;
+            win.IsControlled = inGroup;
+        }
+
+        _btnToggleControl.Text = "⏹ Dừng điều khiển";
+        _btnToggleControl.BackColor = ThemeColors.Danger;
+        _btnToggleControl.FlatAppearance.MouseOverBackColor = Color.FromArgb(185, 28, 28);
+
+        WindowController.ClearUserManuallyViewing();
+        EnsureControlledWindowsBelowBotManager();
+        SyncOverlaysWithControlledWindows();
+        _overlayTimer.Start();
+
+        RebuildGroupControlBar();
+        BindGridRows();
+        UpdateBadges();
+
+        string switchNote = previousGroup.HasValue && previousGroup.Value != groupNumber
+            ? $" (đã ngắt Nhóm {previousGroup.Value})"
+            : string.Empty;
+        DebugLogger.Info($"[Nhóm] Đang điều khiển Nhóm {groupNumber} ({matchedWindows.Count} tiến trình){switchNote}.");
+        SetStatus($"Đang điều khiển Nhóm {groupNumber} ({matchedWindows.Count} tiến trình){switchNote}.", ThemeColors.Success);
+    }
+
+    private void DeleteProcessGroup(int groupNumber)
+    {
+        int removed = _processGroups.RemoveAll(g => g.GroupNumber == groupNumber);
+        if (removed == 0)
+            return;
+
+        if (_activeGroupNumber == groupNumber)
+        {
+            _activeGroupNumber = null;
+            StopControlling();
+        }
+
+        RebuildGroupControlBar();
+        BindGridRows();
+        SetStatus($"Đã xóa Nhóm {groupNumber}.", ThemeColors.Warning);
+    }
+
+    private void ClearAllProcessGroups()
+    {
+        if (_processGroups.Count == 0)
+            return;
+
+        bool wasControllingGroup = _activeGroupNumber.HasValue;
+        _processGroups.Clear();
+        _activeGroupNumber = null;
+
+        if (wasControllingGroup)
+            StopControlling();
+
+        RebuildGroupControlBar();
+        BindGridRows();
+        SetStatus("Đã xóa toàn bộ các nhóm tiến trình.", ThemeColors.Warning);
+    }
+
+    private void RebuildGroupControlBar()
+    {
+        if (_groupBarPanel is null || _groupButtonsFlow is null)
+            return;
+
+        _groupButtonsFlow.SuspendLayout();
+        try
+        {
+            foreach (Control ctrl in _groupButtonsFlow.Controls.Cast<Control>().ToList())
+            {
+                if (ctrl != _lblActiveGroupHint)
+                    ctrl.Dispose();
+            }
+            _groupButtonsFlow.Controls.Clear();
+
+            if (_processGroups.Count == 0)
+            {
+                _groupBarPanel.Visible = false;
+                return;
+            }
+
+            _groupBarPanel.Visible = true;
+
+            var lblTitle = new Label
+            {
+                Text = "Điều khiển nhóm:",
+                AutoSize = true,
+                ForeColor = ThemeColors.PrimaryDark,
+                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                Margin = new Padding(0, 5, 6, 0)
+            };
+            _groupButtonsFlow.Controls.Add(lblTitle);
+
+            foreach (var grp in _processGroups)
+            {
+                int groupNum = grp.GroupNumber;
+                bool isActive = _isControlling && _activeGroupNumber == groupNum;
+                int liveCount = grp.Hwnds.Count(h => Native.User32.IsWindow(h));
+
+                var btn = new Button
+                {
+                    Text = groupNum.ToString(),
+                    Width = 34,
+                    Height = 25,
+                    FlatStyle = FlatStyle.Flat,
+                    Cursor = Cursors.Hand,
+                    Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
+                    BackColor = isActive ? ThemeColors.Primary : Color.White,
+                    ForeColor = isActive ? Color.White : ThemeColors.TextPrimary,
+                    Margin = new Padding(0, 1, 4, 1),
+                    UseVisualStyleBackColor = false
+                };
+                btn.FlatAppearance.BorderSize = 1;
+                btn.FlatAppearance.BorderColor = isActive ? ThemeColors.PrimaryDark : Color.FromArgb(147, 197, 253);
+                btn.FlatAppearance.MouseOverBackColor = isActive ? ThemeColors.PrimaryHover : Color.FromArgb(219, 234, 254);
+
+                var titles = _allWindows
+                    .Where(w => grp.Hwnds.Contains(w.Hwnd))
+                    .Select(w => w.Title)
+                    .Take(5)
+                    .ToList();
+                string tip = $"Nhóm {groupNum} ({liveCount} tiến trình)" +
+                    (titles.Count > 0 ? $": {string.Join(", ", titles)}" : string.Empty) +
+                    "\nChuột trái: Điều khiển nhóm này | Chuột phải: Sửa / Xóa nhóm";
+                _groupToolTip.SetToolTip(btn, tip);
+
+                btn.Click += (_, _) => ActivateProcessGroup(groupNum);
+
+                var menu = new ContextMenuStrip { Font = new Font("Segoe UI", 8.75f) };
+                var miEdit = new ToolStripMenuItem($"Chỉnh sửa Nhóm {groupNum}");
+                miEdit.Click += (_, _) => EditProcessGroup(groupNum);
+                var miDelete = new ToolStripMenuItem($"Xóa Nhóm {groupNum}");
+                miDelete.Click += (_, _) => DeleteProcessGroup(groupNum);
+                menu.Items.Add(miEdit);
+                menu.Items.Add(miDelete);
+                btn.ContextMenuStrip = menu;
+
+                _groupButtonsFlow.Controls.Add(btn);
+            }
+
+            var btnClearGroups = new Button
+            {
+                Text = "Xóa nhóm",
+                AutoSize = true,
+                Height = 25,
+                FlatStyle = FlatStyle.Flat,
+                Cursor = Cursors.Hand,
+                Font = new Font("Segoe UI", 8f, FontStyle.Regular),
+                BackColor = Color.White,
+                ForeColor = ThemeColors.TextSecondary,
+                Padding = new Padding(5, 0, 5, 0),
+                Margin = new Padding(4, 1, 0, 1),
+                UseVisualStyleBackColor = false
+            };
+            btnClearGroups.FlatAppearance.BorderSize = 1;
+            btnClearGroups.FlatAppearance.BorderColor = ThemeColors.Border;
+            btnClearGroups.FlatAppearance.MouseOverBackColor = Color.FromArgb(254, 242, 242);
+            btnClearGroups.Click += (_, _) => ClearAllProcessGroups();
+            _groupButtonsFlow.Controls.Add(btnClearGroups);
+
+            if (_isControlling && _activeGroupNumber.HasValue)
+            {
+                int activeCount = GetControlledWindows().Count;
+                _lblActiveGroupHint.Text = $"Đang điều khiển Nhóm {_activeGroupNumber.Value} ({activeCount} tiến trình)";
+                _lblActiveGroupHint.Visible = true;
+                _groupButtonsFlow.Controls.Add(_lblActiveGroupHint);
+            }
+            else
+            {
+                _lblActiveGroupHint.Visible = false;
+            }
+        }
+        finally
+        {
+            _groupButtonsFlow.ResumeLayout(true);
+            _groupBarPanel.PerformLayout();
+            _cardSection1?.PerformLayout();
+        }
+    }
+
+    #endregion
 
     private void SyncOverlaysWithControlledWindows()
     {
@@ -2009,17 +2584,73 @@ public sealed class MainForm : Form
         if (!_isControlling || _overlays.Count == 0)
             return;
 
-        // Giữ nghiêm ngặt trật tự Z-Order: [Ứng dụng khác / YouTube] > [Bot Manager] > [Các tiến trình Alla AI đang điều khiển]
+        // Z-Order thông minh:
+        // - Ưu tiên các ứng dụng khác (YouTube/trình duyệt...) luôn nằm trên.
+        // - Nếu người dùng tự tay click chọn tiến trình Alla AI để xem -> tạm cho phép hiển thị trên cùng như mặc định Windows.
+        // - Khi người dùng quay lại Bot Manager (hoặc với các tiến trình không được click thủ công) -> giữ dưới Bot Manager.
         if (IsHandleCreated
             && Volatile.Read(ref UiAutomationHelper.SuppressZOrderGuardCount) == 0
             && _mirrorService.CurrentMode == ActiveMirrorMode.None)
         {
+            IntPtr fgHwnd = Native.User32.GetForegroundWindow();
+            uint fgPid = 0;
+            if (fgHwnd != IntPtr.Zero)
+                Native.User32.GetWindowThreadProcessId(fgHwnd, out fgPid);
+
+            bool isBotManagerForeground = fgPid != 0 && fgPid == (uint)Environment.ProcessId;
+            if (isBotManagerForeground && WindowController.HasAnyUserManuallyViewing())
+            {
+                WindowController.ClearUserManuallyViewing();
+            }
+
             IntPtr anchor = Handle;
             foreach (IntPtr targetHwnd in _overlays.Keys)
             {
-                if (Native.User32.IsWindow(targetHwnd)
-                    && !Native.User32.IsIconic(targetHwnd)
-                    && Native.User32.IsWindowAbove(targetHwnd, anchor))
+                if (!Native.User32.IsWindow(targetHwnd) || Native.User32.IsIconic(targetHwnd))
+                    continue;
+
+                Native.User32.GetWindowThreadProcessId(targetHwnd, out uint targetPid);
+                bool isUserClickedTarget = !isBotManagerForeground
+                    && fgPid != 0
+                    && targetPid != 0
+                    && (fgHwnd == targetHwnd || fgPid == targetPid);
+
+                if (isUserClickedTarget)
+                {
+                    // Người dùng vừa tự click/chọn tiến trình này -> cho phép nổi lên như Windows mặc định
+                    WindowController.MarkUserManuallyViewing(targetHwnd);
+                    if (Native.User32.HasTopMostStyle(targetHwnd))
+                    {
+                        Native.User32.SetWindowPos(
+                            targetHwnd,
+                            Native.User32.HWND_NOTOPMOST,
+                            0, 0, 0, 0,
+                            Native.User32.SWP_NOMOVE | Native.User32.SWP_NOSIZE | Native.User32.SWP_NOACTIVATE);
+                    }
+                    continue;
+                }
+
+                if (WindowController.IsUserManuallyViewing(targetHwnd))
+                {
+                    // Tôn trọng thao tác xem thủ công trước đó (như mặc định Windows),
+                    // nhưng không bao giờ cho tiến trình này nhảy đè lên ứng dụng khác đang active (vd YouTube).
+                    if (fgHwnd != IntPtr.Zero && Native.User32.IsWindowAbove(targetHwnd, fgHwnd))
+                    {
+                        Native.User32.PlaceWindowBelow(targetHwnd, fgHwnd);
+                    }
+                    else if (Native.User32.HasTopMostStyle(targetHwnd))
+                    {
+                        Native.User32.SetWindowPos(
+                            targetHwnd,
+                            Native.User32.HWND_NOTOPMOST,
+                            0, 0, 0, 0,
+                            Native.User32.SWP_NOMOVE | Native.User32.SWP_NOSIZE | Native.User32.SWP_NOACTIVATE);
+                    }
+                    continue;
+                }
+
+                // Các tiến trình Alla AI KHÔNG được click thủ công -> giữ nghiêm ngặt dưới Bot Manager & các ứng dụng khác
+                if (Native.User32.IsWindowAbove(targetHwnd, anchor))
                 {
                     Native.User32.PlaceWindowBelow(targetHwnd, anchor);
                 }
@@ -2076,7 +2707,7 @@ public sealed class MainForm : Form
         if (_isControlling)
             return true;
 
-        SetStatus("Đang dừng — hãy tick cửa sổ và bấm nút xanh '▶ Điều khiển' ở Khu vực 2.", ThemeColors.Warning);
+        SetStatus("Đang dừng — hãy tick cửa sổ và bấm nút xanh '▶ Điều khiển' ở Khu vực 1.", ThemeColors.Warning);
         return false;
     }
 
@@ -2485,7 +3116,7 @@ public sealed class MainForm : Form
 
         if (!_isControlling || GetControlledWindows().Count == 0)
         {
-            SetStatus("Hãy tick chọn tiến trình và bấm nút xanh '▶ Điều khiển' ở Khu vực 2 trước!", ThemeColors.Warning);
+            SetStatus("Hãy tick chọn tiến trình và bấm nút xanh '▶ Điều khiển' ở Khu vực 1 trước!", ThemeColors.Warning);
             MessageBox.Show(
                 this,
                 "Bạn cần tick chọn các tiến trình và bấm nút xanh '▶ Điều khiển' trước khi bật chế độ Luân phiên.",
@@ -2898,53 +3529,77 @@ public sealed class MainForm : Form
             return;
         }
 
-        string bankDir = _txtConfigBankDir.Text.Trim().Trim('"');
-        if (string.IsNullOrEmpty(bankDir) || !Directory.Exists(bankDir))
+        List<string> filesToLoad;
+        string sourceLabel;
+
+        if (_isManualConfigSelection && _selectedManualConfigFiles.Count > 0)
         {
-            var pickChoice = MessageBox.Show(
-                this,
-                "Bạn chưa chọn thư mục Config Bank (chứa các file .ini).\nBạn có muốn chọn thư mục Config Bank ngay bây giờ không?",
-                "Chưa chọn Config Bank",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question);
-
-            if (pickChoice != DialogResult.Yes || !BrowseConfigBankFolder())
+            filesToLoad = _selectedManualConfigFiles.Where(File.Exists).ToList();
+            if (filesToLoad.Count == 0)
+            {
+                MessageBox.Show(
+                    this,
+                    "Các file Config (.ini) bạn đã chọn không còn tồn tại trên máy.\nVui lòng bấm 'Chọn file' để chọn lại.",
+                    "Không tìm thấy file Config",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
                 return;
+            }
 
-            bankDir = _txtConfigBankDir.Text.Trim().Trim('"');
+            sourceLabel = $"{filesToLoad.Count} file đã chọn";
         }
+        else
+        {
+            string bankDir = GetEffectiveConfigBankDirectory();
+            if (string.IsNullOrEmpty(bankDir) || !Directory.Exists(bankDir))
+            {
+                var pickChoice = MessageBox.Show(
+                    this,
+                    "Bạn chưa chọn thư mục Config Bank (chứa các file .ini).\nBạn có muốn chọn thư mục Config Bank ngay bây giờ không?",
+                    "Chưa chọn Config Bank",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question);
 
-        RefreshConfigBankFiles(logDetails: true);
+                if (pickChoice != DialogResult.Yes || !BrowseConfigBankFolder())
+                    return;
+
+                bankDir = GetEffectiveConfigBankDirectory();
+            }
+
+            RefreshConfigBankFiles(logDetails: true);
+            filesToLoad = _configBankFiles;
+            sourceLabel = bankDir;
+
+            if (filesToLoad.Count == 0)
+            {
+                DebugLogger.Warn($"Config Bank '{bankDir}' không có file .ini nào.");
+                MessageBox.Show(
+                    this,
+                    $"Không tìm thấy file .ini nào trong thư mục Config Bank:\n{bankDir}\n\nVui lòng kiểm tra lại thư mục!",
+                    "Config Bank trống",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+        }
 
         int procCount = targets.Count;
-        int fileCount = _configBankFiles.Count;
-
-        if (fileCount == 0)
-        {
-            DebugLogger.Warn($"Config Bank '{bankDir}' không có file .ini nào.");
-            MessageBox.Show(
-                this,
-                $"Không tìm thấy file .ini nào trong thư mục Config Bank:\n{bankDir}\n\nVui lòng kiểm tra lại thư mục!",
-                "Config Bank trống",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
-            return;
-        }
+        int fileCount = filesToLoad.Count;
 
         if (fileCount > procCount)
         {
             string previewList = string.Join(
                 Environment.NewLine,
-                _configBankFiles.Take(Math.Min(procCount, 10)).Select((f, idx) => $"  {idx + 1}. {Path.GetFileName(f)}"));
+                filesToLoad.Take(Math.Min(procCount, 10)).Select((f, idx) => $"  {idx + 1}. {Path.GetFileName(f)}"));
             if (procCount > 10)
                 previewList += $"{Environment.NewLine}  ... (và {procCount - 10} file tiếp theo)";
 
-            DebugLogger.Info($"Config Bank dư file: {fileCount} file .ini > {procCount} tiến trình. Chờ xác nhận nạp theo thứ tự 0->9, A->Z.");
+            DebugLogger.Info($"Config Bank ({sourceLabel}) dư file: {fileCount} file .ini > {procCount} tiến trình.");
 
             var confirmSurplus = MessageBox.Show(
                 this,
-                $"Thư mục Config Bank có {fileCount} file .ini (dư {fileCount - procCount} file so với {procCount} tiến trình đang chọn).\n\n" +
-                $"Hệ thống sẽ tự động nạp {procCount} file đầu tiên theo thứ tự tên file (0 → 9, A → Z):\n{previewList}\n\n" +
+                $"Danh sách Config có {fileCount} file .ini (dư {fileCount - procCount} file so với {procCount} tiến trình đang điều khiển).\n\n" +
+                $"Hệ thống sẽ tự động nạp {procCount} file đầu tiên theo thứ tự:\n{previewList}\n\n" +
                 "Bấm OK để bắt đầu nạp tuần tự.",
                 "Thông báo thứ tự nạp Config Bank",
                 MessageBoxButtons.OKCancel,
@@ -2963,9 +3618,9 @@ public sealed class MainForm : Form
 
             var confirmShortage = MessageBox.Show(
                 this,
-                $"Cảnh báo: Config Bank chỉ có {fileCount} file .ini nhưng đang chọn {procCount} tiến trình (thiếu {missing} file)!\n\n" +
+                $"Cảnh báo: Chỉ có {fileCount} file .ini nhưng đang điều khiển {procCount} tiến trình (thiếu {missing} file)!\n\n" +
                 $"• Bấm OK nếu không thay đổi: vẫn nạp tự động {fileCount} file cho {fileCount} tiến trình đầu tiên ({missing} tiến trình còn dư sẽ bỏ qua không nạp).\n" +
-                "• Bấm Cancel để dừng lại và kiểm tra lại thư mục Config Bank.",
+                "• Bấm Cancel để dừng lại và chọn thêm file Config.",
                 "Cảnh báo thiếu file Config (.ini)",
                 MessageBoxButtons.OKCancel,
                 MessageBoxIcon.Warning);
@@ -2993,7 +3648,7 @@ public sealed class MainForm : Form
 
             var res = await _configBankService.LoadConfigsSequentiallyAsync(
                 targets,
-                _configBankFiles,
+                filesToLoad,
                 (int)_numWindowDelayMs.Value,
                 progress,
                 _inputCts.Token);

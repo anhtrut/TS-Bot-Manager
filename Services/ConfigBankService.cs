@@ -120,7 +120,7 @@ public sealed class ConfigBankService
             User32.RestoreWindowSilentlyBelow(target.Hwnd, WindowController.BotManagerAnchorHwnd);
             await Task.Delay(120, ct);
         }
-        else
+        else if (!WindowController.IsUserManuallyViewing(target.Hwnd))
         {
             User32.PlaceWindowBelow(target.Hwnd, WindowController.BotManagerAnchorHwnd);
         }

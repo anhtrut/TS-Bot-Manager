@@ -4140,7 +4140,8 @@ public static class UiAutomationHelper
                 }
                 catch { }
 
-                User32.PlaceWindowBelow(mainHwnd, botManagerTopHwnd);
+                if (!WindowController.IsUserManuallyViewing(mainHwnd))
+                    User32.PlaceWindowBelow(mainHwnd, botManagerTopHwnd);
                 return new FurnaceWindowCheckResult(scannedAccounts > 0, scannedAccounts, entries, lastErr);
             }
         }
@@ -4159,7 +4160,8 @@ public static class UiAutomationHelper
             onProgressText,
             ct);
 
-        User32.PlaceWindowBelow(mainHwnd, botManagerTopHwnd);
+        if (!WindowController.IsUserManuallyViewing(mainHwnd))
+            User32.PlaceWindowBelow(mainHwnd, botManagerTopHwnd);
         return new FurnaceWindowCheckResult(string.IsNullOrWhiteSpace(singleErr), 1, entries, singleErr);
     }
 
@@ -4443,8 +4445,9 @@ public static class UiAutomationHelper
         }
         finally
         {
-            // Luôn bảo đảm tiến trình Alla AI trở lại nằm phía dưới Bot Manager
-            User32.PlaceWindowBelow(mainHwnd, botManagerTopHwnd);
+            // Đưa Alla AI trở lại dưới Bot Manager nếu người dùng không tự click xem trực tiếp cửa sổ này
+            if (!WindowController.IsUserManuallyViewing(mainHwnd))
+                User32.PlaceWindowBelow(mainHwnd, botManagerTopHwnd);
         }
 
         return new FurnaceWindowCheckResult(accountsProcessed > 0, accountsProcessed, results, lastErr);
@@ -5313,7 +5316,8 @@ public static class UiAutomationHelper
             {
                 if (hasOrigCursor)
                     User32.SetCursorPos(origCursor.X, origCursor.Y);
-                User32.PlaceWindowBelow(mainHwnd, botManagerTopHwnd);
+                if (!WindowController.IsUserManuallyViewing(mainHwnd))
+                    User32.PlaceWindowBelow(mainHwnd, botManagerTopHwnd);
             }
         }
 

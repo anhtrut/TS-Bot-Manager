@@ -333,6 +333,7 @@ public sealed class SectionCard : Panel
     {
         _fillBody = fillBody;
         DoubleBuffered = true;
+        ResizeRedraw = true;
         BackColor = ThemeColors.CardBackground;
         Padding = new Padding(1);
         Margin = new Padding(0, 0, 0, 10);

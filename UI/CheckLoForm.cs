@@ -124,6 +124,8 @@ public sealed class CheckLoForm : Form
         if (IsDisposed || !IsHandleCreated)
             return;
 
+        WindowController.ClearUserManuallyViewing();
+
         IntPtr anchor = Owner is { IsDisposed: false, IsHandleCreated: true } ? Owner.Handle : Handle;
         foreach (var t in _targets)
         {

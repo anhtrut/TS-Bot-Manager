@@ -76,10 +76,11 @@ public sealed class ControlOverlayForm : Form
         if (!IsHandleCreated)
             CreateHandle();
 
-        // Đặt nhãn ngay phía trên TargetHwnd nhưng vẫn nằm trong tầng Z-Order thường (KHÔNG dùng HWND_TOPMOST)
+        // Đặt nhãn ngay phía trên TargetHwnd nhưng vẫn nằm trong tầng Z-Order thường (KHÔNG dùng HWND_TOPMOST).
+        // Nếu TargetHwnd đang là cửa sổ trên cùng (do người dùng click xem trực tiếp), đặt nhãn ở đầu tầng thường (HWND_NOTOPMOST).
         IntPtr prevAboveTarget = FindNonTopMostPrevWindow(TargetHwnd, Handle);
-        IntPtr insertAfter = prevAboveTarget != IntPtr.Zero ? prevAboveTarget : Services.WindowController.BotManagerAnchorHwnd;
-        if (insertAfter == IntPtr.Zero || !User32.IsWindow(insertAfter) || User32.HasTopMostStyle(insertAfter))
+        IntPtr insertAfter = prevAboveTarget != IntPtr.Zero ? prevAboveTarget : User32.HWND_NOTOPMOST;
+        if (insertAfter != User32.HWND_NOTOPMOST && (!User32.IsWindow(insertAfter) || User32.HasTopMostStyle(insertAfter)))
             insertAfter = User32.HWND_NOTOPMOST;
 
         User32.SetWindowPos(
