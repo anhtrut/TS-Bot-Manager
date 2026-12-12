@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using BotManager.Models;
@@ -47,36 +46,9 @@ public sealed record OperationResult(int Succeeded, int Failed, string? LastErro
 public sealed class WindowController
 {
     /// <summary>
-    /// Handle cửa sổ chính Bot Manager — dùng làm mốc Z-Order để các tiến trình bị điều khiển
-    /// luôn nằm phía dưới Bot Manager (và Bot Manager nằm dưới các ứng dụng khác như YouTube/trình duyệt).
+    /// Handle cửa sổ chính Bot Manager.
     /// </summary>
     public static IntPtr BotManagerAnchorHwnd { get; set; }
-
-    /// <summary>
-    /// Danh sách các cửa sổ Alla AI mà người dùng vừa tự tay click chọn để xem trực tiếp.
-    /// Khi một cửa sổ nằm trong tập này, Z-Order sẽ tạm cho phép hành xử như mặc định Windows
-    /// (không cưỡng ép đẩy xuống dưới Bot Manager) cho tới khi người dùng quay lại Bot Manager.
-    /// </summary>
-    private static readonly ConcurrentDictionary<IntPtr, byte> UserManuallyViewingHwnds = new();
-
-    public static bool IsUserManuallyViewing(IntPtr hwnd) =>
-        hwnd != IntPtr.Zero && UserManuallyViewingHwnds.ContainsKey(hwnd);
-
-    public static bool HasAnyUserManuallyViewing() => !UserManuallyViewingHwnds.IsEmpty;
-
-    public static void MarkUserManuallyViewing(IntPtr hwnd)
-    {
-        if (hwnd != IntPtr.Zero)
-            UserManuallyViewingHwnds[hwnd] = 1;
-    }
-
-    public static void UnmarkUserManuallyViewing(IntPtr hwnd)
-    {
-        if (hwnd != IntPtr.Zero)
-            UserManuallyViewingHwnds.TryRemove(hwnd, out _);
-    }
-
-    public static void ClearUserManuallyViewing() => UserManuallyViewingHwnds.Clear();
     public OperationResult ArrangeWindows(
         IReadOnlyList<WindowInfo> targets,
         ArrangeMode mode,
@@ -103,10 +75,6 @@ public sealed class WindowController
         int rows = Math.Max(1, (int)Math.Ceiling((double)targets.Count / cols));
         int cellW = Math.Max(300, area.Width / cols);
         int cellH = Math.Max(200, area.Height / rows);
-
-        IntPtr anchorBelow = (BotManagerAnchorHwnd != IntPtr.Zero && User32.IsWindow(BotManagerAnchorHwnd))
-            ? BotManagerAnchorHwnd
-            : User32.HWND_TOP;
 
         for (int i = 0; i < targets.Count; i++)
         {
@@ -178,12 +146,12 @@ public sealed class WindowController
 
             bool ok = User32.SetWindowPos(
                 hwnd,
-                anchorBelow,
+                IntPtr.Zero,
                 posX,
                 posY,
                 newW,
                 newH,
-                User32.SWP_SHOWWINDOW | User32.SWP_NOACTIVATE);
+                User32.SWP_NOZORDER | User32.SWP_SHOWWINDOW | User32.SWP_NOACTIVATE);
 
             if (ok)
             {
@@ -192,7 +160,6 @@ public sealed class WindowController
                 targets[i].Y = posY;
                 targets[i].Width = newW;
                 targets[i].Height = newH;
-                anchorBelow = hwnd; // Xếp các tiến trình nối tiếp nhau ngay phía dưới Bot Manager
             }
             else
             {

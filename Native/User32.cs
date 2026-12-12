@@ -89,6 +89,7 @@ public static partial class User32
     public const uint RDW_FRAME = 0x0400;
 
     public static readonly IntPtr HWND_TOP = IntPtr.Zero;
+    public static readonly IntPtr HWND_BOTTOM = new(1);
     public static readonly IntPtr HWND_TOPMOST = new(-1);
     public static readonly IntPtr HWND_NOTOPMOST = new(-2);
 
@@ -665,17 +666,19 @@ public static partial class User32
     }
 
     /// <summary>
-    /// Khôi phục cửa sổ bị thu nhỏ (minimized) ở chế độ KHÔNG cướp focus và đặt ngay phía dưới ownerBelowHwnd (Bot Manager).
+    /// Khôi phục cửa sổ bị thu nhỏ (minimized) ở chế độ KHÔNG cướp focus (SW_SHOWNOACTIVATE) và đảm bảo không dính WS_EX_TOPMOST.
+    /// Giữ nguyên trật tự chồng cửa sổ mặc định của Windows, không ép Z-Order để tránh lỗi trên VPS.
     /// </summary>
-    public static void RestoreWindowSilentlyBelow(IntPtr targetHwnd, IntPtr ownerBelowHwnd)
+    public static void RestoreWindowSilentlyBelow(IntPtr targetHwnd, IntPtr _ = default)
     {
         if (!IsWindow(targetHwnd))
             return;
 
+        if (HasTopMostStyle(targetHwnd))
+            SetWindowPos(targetHwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+
         if (IsIconic(targetHwnd))
             ShowWindow(targetHwnd, SW_SHOWNOACTIVATE);
-
-        PlaceWindowBelow(targetHwnd, ownerBelowHwnd);
     }
 
     /// <summary>

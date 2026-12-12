@@ -110,31 +110,11 @@ public sealed class CheckLoForm : Form
         BuildLayout();
         LoadInitialIniFile();
 
-        Shown += (_, _) => KeepTargetsBelowThisForm();
-        Activated += (_, _) => KeepTargetsBelowThisForm();
         FormClosing += (_, _) =>
         {
             _btnCheckOrBuyNow.StopShimmer();
             _execCts?.Cancel();
         };
-    }
-
-    private void KeepTargetsBelowThisForm()
-    {
-        if (IsDisposed || !IsHandleCreated)
-            return;
-
-        WindowController.ClearUserManuallyViewing();
-
-        IntPtr anchor = Owner is { IsDisposed: false, IsHandleCreated: true } ? Owner.Handle : Handle;
-        foreach (var t in _targets)
-        {
-            if (Native.User32.IsWindow(t.Hwnd) && !Native.User32.IsIconic(t.Hwnd))
-            {
-                Native.User32.PlaceWindowBelow(t.Hwnd, anchor);
-                anchor = t.Hwnd;
-            }
-        }
     }
 
     private void InitializeForm()
@@ -1093,7 +1073,6 @@ public sealed class CheckLoForm : Form
             }
 
             SetExecutingUi(false);
-            KeepTargetsBelowThisForm();
         }
     }
 

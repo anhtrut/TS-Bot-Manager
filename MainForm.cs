@@ -174,12 +174,6 @@ public sealed class MainForm : Form
             }
         };
 
-        Activated += (_, _) =>
-        {
-            WindowController.ClearUserManuallyViewing();
-            EnsureControlledWindowsBelowBotManager();
-        };
-
         FormClosing += (_, _) =>
         {
             _mirrorService.Dispose();
@@ -1284,7 +1278,6 @@ public sealed class MainForm : Form
             if (e.RowIndex >= 0 && e.ColumnIndex != 0 && e.RowIndex < _filteredWindows.Count)
             {
                 var targetWin = _filteredWindows[e.RowIndex];
-                WindowController.MarkUserManuallyViewing(targetWin.Hwnd);
                 _windowController.ExecuteWindowAction([targetWin], WindowAction.BringToFront);
                 SetStatus($"Đã đưa cửa sổ '{targetWin.Title}' lên trên.", ThemeColors.Primary);
             }
@@ -2192,8 +2185,6 @@ public sealed class MainForm : Form
         _btnToggleControl.BackColor = ThemeColors.Danger;
         _btnToggleControl.FlatAppearance.MouseOverBackColor = Color.FromArgb(185, 28, 28);
 
-        WindowController.ClearUserManuallyViewing();
-        EnsureControlledWindowsBelowBotManager();
         SyncOverlaysWithControlledWindows();
         _overlayTimer.Start();
 
@@ -2213,7 +2204,6 @@ public sealed class MainForm : Form
 
         _isControlling = false;
         _activeGroupNumber = null;
-        WindowController.ClearUserManuallyViewing();
         _overlayTimer.Stop();
         ClearAllOverlays();
 
@@ -2382,8 +2372,6 @@ public sealed class MainForm : Form
         _btnToggleControl.BackColor = ThemeColors.Danger;
         _btnToggleControl.FlatAppearance.MouseOverBackColor = Color.FromArgb(185, 28, 28);
 
-        WindowController.ClearUserManuallyViewing();
-        EnsureControlledWindowsBelowBotManager();
         SyncOverlaysWithControlledWindows();
         _overlayTimer.Start();
 
@@ -2584,76 +2572,17 @@ public sealed class MainForm : Form
         if (!_isControlling || _overlays.Count == 0)
             return;
 
-        // Z-Order thông minh:
-        // - Ưu tiên các ứng dụng khác (YouTube/trình duyệt...) luôn nằm trên.
-        // - Nếu người dùng tự tay click chọn tiến trình Alla AI để xem -> tạm cho phép hiển thị trên cùng như mặc định Windows.
-        // - Khi người dùng quay lại Bot Manager (hoặc với các tiến trình không được click thủ công) -> giữ dưới Bot Manager.
-        if (IsHandleCreated
-            && Volatile.Read(ref UiAutomationHelper.SuppressZOrderGuardCount) == 0
-            && _mirrorService.CurrentMode == ActiveMirrorMode.None)
+        // Để chế độ chồng cửa sổ hoàn toàn theo mặc định Windows (không ép Z-Order để tránh lỗi trên VPS);
+        // chỉ gỡ cờ WS_EX_TOPMOST nếu vô tình bị dính để các ứng dụng khác luôn nằm trên khi đang sử dụng.
+        foreach (IntPtr targetHwnd in _overlays.Keys)
         {
-            IntPtr fgHwnd = Native.User32.GetForegroundWindow();
-            uint fgPid = 0;
-            if (fgHwnd != IntPtr.Zero)
-                Native.User32.GetWindowThreadProcessId(fgHwnd, out fgPid);
-
-            bool isBotManagerForeground = fgPid != 0 && fgPid == (uint)Environment.ProcessId;
-            if (isBotManagerForeground && WindowController.HasAnyUserManuallyViewing())
+            if (Native.User32.IsWindow(targetHwnd) && Native.User32.HasTopMostStyle(targetHwnd))
             {
-                WindowController.ClearUserManuallyViewing();
-            }
-
-            IntPtr anchor = Handle;
-            foreach (IntPtr targetHwnd in _overlays.Keys)
-            {
-                if (!Native.User32.IsWindow(targetHwnd) || Native.User32.IsIconic(targetHwnd))
-                    continue;
-
-                Native.User32.GetWindowThreadProcessId(targetHwnd, out uint targetPid);
-                bool isUserClickedTarget = !isBotManagerForeground
-                    && fgPid != 0
-                    && targetPid != 0
-                    && (fgHwnd == targetHwnd || fgPid == targetPid);
-
-                if (isUserClickedTarget)
-                {
-                    // Người dùng vừa tự click/chọn tiến trình này -> cho phép nổi lên như Windows mặc định
-                    WindowController.MarkUserManuallyViewing(targetHwnd);
-                    if (Native.User32.HasTopMostStyle(targetHwnd))
-                    {
-                        Native.User32.SetWindowPos(
-                            targetHwnd,
-                            Native.User32.HWND_NOTOPMOST,
-                            0, 0, 0, 0,
-                            Native.User32.SWP_NOMOVE | Native.User32.SWP_NOSIZE | Native.User32.SWP_NOACTIVATE);
-                    }
-                    continue;
-                }
-
-                if (WindowController.IsUserManuallyViewing(targetHwnd))
-                {
-                    // Tôn trọng thao tác xem thủ công trước đó (như mặc định Windows),
-                    // nhưng không bao giờ cho tiến trình này nhảy đè lên ứng dụng khác đang active (vd YouTube).
-                    if (fgHwnd != IntPtr.Zero && Native.User32.IsWindowAbove(targetHwnd, fgHwnd))
-                    {
-                        Native.User32.PlaceWindowBelow(targetHwnd, fgHwnd);
-                    }
-                    else if (Native.User32.HasTopMostStyle(targetHwnd))
-                    {
-                        Native.User32.SetWindowPos(
-                            targetHwnd,
-                            Native.User32.HWND_NOTOPMOST,
-                            0, 0, 0, 0,
-                            Native.User32.SWP_NOMOVE | Native.User32.SWP_NOSIZE | Native.User32.SWP_NOACTIVATE);
-                    }
-                    continue;
-                }
-
-                // Các tiến trình Alla AI KHÔNG được click thủ công -> giữ nghiêm ngặt dưới Bot Manager & các ứng dụng khác
-                if (Native.User32.IsWindowAbove(targetHwnd, anchor))
-                {
-                    Native.User32.PlaceWindowBelow(targetHwnd, anchor);
-                }
+                Native.User32.SetWindowPos(
+                    targetHwnd,
+                    Native.User32.HWND_NOTOPMOST,
+                    0, 0, 0, 0,
+                    Native.User32.SWP_NOMOVE | Native.User32.SWP_NOSIZE | Native.User32.SWP_NOACTIVATE);
             }
         }
 
@@ -3878,7 +3807,6 @@ public sealed class MainForm : Form
             (msg, col) => SetStatus(msg, col));
 
         dlg.ShowDialog(this);
-        EnsureControlledWindowsBelowBotManager();
         return Task.CompletedTask;
     }
 
@@ -3915,7 +3843,6 @@ public sealed class MainForm : Form
                 _btnAllaSettingAuto.ForeColor = ThemeColors.TextPrimary;
 
                 ToggleAllaButtons(true);
-                EnsureControlledWindowsBelowBotManager();
                 break;
         }
     }
@@ -4357,7 +4284,6 @@ public sealed class MainForm : Form
             (msg, col) => SetStatus(msg, col));
 
         dlg.ShowDialog(this);
-        EnsureControlledWindowsBelowBotManager();
     }
 
     private void OpenTienIchSyncDialog()
@@ -4380,7 +4306,6 @@ public sealed class MainForm : Form
             (msg, col) => SetStatus(msg, col));
 
         dlg.ShowDialog(this);
-        EnsureControlledWindowsBelowBotManager();
     }
 
     private void OpenCheckLoDialog()
@@ -4403,31 +4328,6 @@ public sealed class MainForm : Form
             (msg, col) => SetStatus(msg, col));
 
         dlg.ShowDialog(this);
-        EnsureControlledWindowsBelowBotManager();
-    }
-
-    /// <summary>
-    /// Đảm bảo tất cả các tiến trình Alla AI đang điều khiển luôn nằm phía dưới Bot Manager
-    /// (không bật TopMost trên Bot Manager để các ứng dụng khác như YouTube luôn nằm trên Bot Manager).
-    /// </summary>
-    private void EnsureControlledWindowsBelowBotManager()
-    {
-        if (IsDisposed || !IsHandleCreated)
-            return;
-
-        var controlled = GetControlledWindows();
-        if (controlled.Count == 0)
-            return;
-
-        IntPtr anchor = Handle;
-        foreach (var win in controlled)
-        {
-            if (Native.User32.IsWindow(win.Hwnd) && !Native.User32.IsIconic(win.Hwnd))
-            {
-                Native.User32.PlaceWindowBelow(win.Hwnd, anchor);
-                anchor = win.Hwnd;
-            }
-        }
     }
 
     private void ToggleAllaButtons(bool enabled)

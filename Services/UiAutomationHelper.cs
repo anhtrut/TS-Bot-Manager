@@ -171,8 +171,6 @@ public sealed record TienIchWindowResult(
 /// </summary>
 public static class UiAutomationHelper
 {
-    /// <summary>Tạm khóa Z-Order guard trong tích tắc (~60ms) khi đang thực hiện click xuyên lớp trong suốt.</summary>
-    public static int SuppressZOrderGuardCount;
     public static List<UiaButtonMatch> ScanWindowButtons(IntPtr windowHwnd)
     {
         var results = new List<UiaButtonMatch>();
@@ -4140,8 +4138,6 @@ public static class UiAutomationHelper
                 }
                 catch { }
 
-                if (!WindowController.IsUserManuallyViewing(mainHwnd))
-                    User32.PlaceWindowBelow(mainHwnd, botManagerTopHwnd);
                 return new FurnaceWindowCheckResult(scannedAccounts > 0, scannedAccounts, entries, lastErr);
             }
         }
@@ -4160,8 +4156,6 @@ public static class UiAutomationHelper
             onProgressText,
             ct);
 
-        if (!WindowController.IsUserManuallyViewing(mainHwnd))
-            User32.PlaceWindowBelow(mainHwnd, botManagerTopHwnd);
         return new FurnaceWindowCheckResult(string.IsNullOrWhiteSpace(singleErr), 1, entries, singleErr);
     }
 
@@ -4294,9 +4288,7 @@ public static class UiAutomationHelper
         int accountsProcessed = 0;
         string? lastErr = null;
 
-        try
-        {
-            foreach (var group in slotGroups)
+        foreach (var group in slotGroups)
             {
                 ct.ThrowIfCancellationRequested();
                 SweepExistingConfirmOrOkDialogs(pid);
@@ -4438,16 +4430,9 @@ public static class UiAutomationHelper
                             onEntryProcessed?.Invoke(fail);
                         }
 
-                        await Task.Delay(180, ct);
-                    }
+                    await Task.Delay(180, ct);
                 }
             }
-        }
-        finally
-        {
-            // Đưa Alla AI trở lại dưới Bot Manager nếu người dùng không tự click xem trực tiếp cửa sổ này
-            if (!WindowController.IsUserManuallyViewing(mainHwnd))
-                User32.PlaceWindowBelow(mainHwnd, botManagerTopHwnd);
         }
 
         return new FurnaceWindowCheckResult(accountsProcessed > 0, accountsProcessed, results, lastErr);
@@ -5316,14 +5301,11 @@ public static class UiAutomationHelper
             {
                 if (hasOrigCursor)
                     User32.SetCursorPos(origCursor.X, origCursor.Y);
-                if (!WindowController.IsUserManuallyViewing(mainHwnd))
-                    User32.PlaceWindowBelow(mainHwnd, botManagerTopHwnd);
             }
         }
 
         // 4. TẦNG 2: Cửa sổ bị che kín 100% (vd đang xem YouTube toàn màn hình)
         // -> Bật lớp trong suốt vô hình Alpha=1/255 (99.6% trong suốt, KHÔNG NHÁY, KHÔNG CƯỚP FOCUS) trong ~60ms để mở cổng WPF ReportInput!
-        Interlocked.Increment(ref SuppressZOrderGuardCount);
         long origExStyle = User32.GetWindowLongPtr(mainHwnd, User32.GWL_EXSTYLE).ToInt64();
         bool originallyLayered = (origExStyle & User32.WS_EX_LAYERED) != 0;
 
@@ -5335,7 +5317,7 @@ public static class UiAutomationHelper
             // Alpha = 1/255: hoàn toàn vô hình trước mắt người dùng nhưng WindowFromPoint vẫn nhận diện đúng mainHwnd!
             User32.SetLayeredWindowAttributes(mainHwnd, 0, 1, User32.LWA_ALPHA);
 
-            // Đưa lớp vô hình lên với SWP_NOACTIVATE (YouTube / ứng dụng đang dùng giữ nguyên 100% focus!)
+            // Đưa lớp vô hình lên với SWP_NOACTIVATE (ứng dụng khác đang dùng giữ nguyên 100% focus!)
             User32.SetWindowPos(
                 mainHwnd,
                 User32.HWND_TOPMOST,
@@ -5353,13 +5335,17 @@ public static class UiAutomationHelper
             if (hasOrigCursor)
                 User32.SetCursorPos(origCursor.X, origCursor.Y);
 
-            // QUAN TRỌNG: Hạ cửa sổ xuống dưới Bot Manager TRƯỚC KHI khôi phục độ đục Alpha=255 để không bao giờ lộ lên màn hình dù 1ms!
+            // QUAN TRỌNG: Gỡ TopMost và hạ xuống đáy TRƯỚC KHI khôi phục độ đục Alpha=255 để không bao giờ lộ đè lên ứng dụng khác!
             User32.SetWindowPos(
                 mainHwnd,
                 User32.HWND_NOTOPMOST,
                 0, 0, 0, 0,
                 User32.SWP_NOMOVE | User32.SWP_NOSIZE | User32.SWP_NOACTIVATE);
-            User32.PlaceWindowBelow(mainHwnd, botManagerTopHwnd);
+            User32.SetWindowPos(
+                mainHwnd,
+                User32.HWND_BOTTOM,
+                0, 0, 0, 0,
+                User32.SWP_NOMOVE | User32.SWP_NOSIZE | User32.SWP_NOACTIVATE);
 
             // Khôi phục lại giao diện gốc của Alla AI khi đã nằm an toàn bên dưới
             User32.SetLayeredWindowAttributes(mainHwnd, 0, 255, User32.LWA_ALPHA);
@@ -5371,8 +5357,6 @@ public static class UiAutomationHelper
                 IntPtr.Zero,
                 IntPtr.Zero,
                 User32.RDW_INVALIDATE | User32.RDW_ALLCHILDREN | User32.RDW_FRAME);
-
-            Interlocked.Decrement(ref SuppressZOrderGuardCount);
         }
     }
 
