@@ -5360,6 +5360,804 @@ public static class UiAutomationHelper
         }
     }
 
+    #region Lịch tự động (Giả lập tương tác 5 sub-tab: Hẹn riêng từng Acc, Dị giới, PB đội, 40NPC, Tự động toàn team)
+
+    private sealed record AutoScheduleSubTabContext(
+        AutomationElement TabContainer,
+        Rect ContainerBounds,
+        double ContentMinY,
+        List<(AutomationElement Element, string DisplayTitle, string NormalizedTitle)> SubTabs);
+
+    /// <summary>
+    /// Quét toàn bộ các sub-tab bên trong tab "Lịch tự động" của tiến trình mẫu (Hẹn riêng từng Acc,
+    /// Hẹn giờ dị giới tổ đội, Hẹn giờ PB đội 20 50 80, 40NPC, Tự Động Toàn Team) để dựng lại giao diện giả lập tương tác.
+    /// </summary>
+    public static async Task<AutoScheduleFullSnapshot> ScanAutoScheduleSnapshotAsync(
+        IntPtr masterHwnd,
+        CancellationToken ct)
+    {
+        if (!User32.IsWindow(masterHwnd))
+            return new AutoScheduleFullSnapshot(false, [], "Cửa sổ tiến trình mẫu không còn tồn tại.");
+
+        if (User32.IsIconic(masterHwnd))
+        {
+            User32.RestoreWindowSilentlyBelow(masterHwnd, WindowController.BotManagerAnchorHwnd);
+            await Task.Delay(110, ct);
+        }
+
+        await EnsureOnAnyTeamMemberTabAsync(masterHwnd, ct);
+
+        var (mainTabOk, _, mainTabErr) = await SelectTabItemOnlyAsync(masterHwnd, "Lịch tự động", ct);
+        if (!mainTabOk)
+            return new AutoScheduleFullSnapshot(false, [], mainTabErr ?? "Không mở được tab 'Lịch tự động'.");
+
+        await Task.Delay(130, ct);
+
+        var subCtx = await Task.Run(() => LocateAutoScheduleSubTabs(masterHwnd), ct);
+        if (subCtx is null || subCtx.SubTabs.Count == 0)
+            return new AutoScheduleFullSnapshot(false, [], "Không tìm thấy các tab con trong 'Lịch tự động'.");
+
+        var scannedTabs = new List<AutoScheduleSubTabSnapshot>();
+        for (int i = 0; i < subCtx.SubTabs.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var sub = subCtx.SubTabs[i];
+
+            var (selOk, _, selErr) = await SelectTabElementAsync(masterHwnd, sub.Element, sub.NormalizedTitle, ct);
+            if (!selOk)
+            {
+                scannedTabs.Add(new AutoScheduleSubTabSnapshot(i, sub.DisplayTitle, [], [], selErr ?? "Không chuyển được sub-tab."));
+                continue;
+            }
+
+            await Task.Delay(120, ct);
+
+            var tabSnap = await Task.Run(() =>
+            {
+                var freshCtx = LocateAutoScheduleSubTabs(masterHwnd);
+                Rect containerRect = freshCtx?.ContainerBounds ?? subCtx.ContainerBounds;
+                double contentMinY = freshCtx?.ContentMinY ?? subCtx.ContentMinY;
+                AutomationElement containerEl = freshCtx?.TabContainer ?? subCtx.TabContainer;
+
+                return ReadSubTabControlsSnapshot(containerEl, containerRect, contentMinY, i, sub.DisplayTitle);
+            }, ct);
+
+            scannedTabs.Add(tabSnap);
+        }
+
+        try
+        {
+            await SelectTabElementAsync(masterHwnd, subCtx.SubTabs[0].Element, subCtx.SubTabs[0].NormalizedTitle, CancellationToken.None);
+        }
+        catch { }
+
+        return new AutoScheduleFullSnapshot(scannedTabs.Count > 0, scannedTabs, null);
+    }
+
+    /// <summary>
+    /// Áp dụng các thao tác người dùng đã thiết lập trong giả lập "Lịch tự động" lên một tiến trình Alla AI
+    /// (mặc định chỉ áp dụng tab tài khoản hiện tại; nếu applySubAccounts=true thì lặp qua tất cả tài khoản phụ trong team).
+    /// </summary>
+    public static async Task<AutoScheduleSyncWindowResult> SyncAutoScheduleOnWindowAsync(
+        IntPtr mainHwnd,
+        uint pid,
+        IReadOnlyList<AutoScheduleTabSyncSpec> tabSpecs,
+        bool applySubAccounts,
+        CancellationToken ct)
+    {
+        if (!User32.IsWindow(mainHwnd))
+            return new AutoScheduleSyncWindowResult(false, 0, 0, 0, "Cửa sổ không còn tồn tại.");
+
+        if (User32.IsIconic(mainHwnd))
+        {
+            User32.RestoreWindowSilentlyBelow(mainHwnd, WindowController.BotManagerAnchorHwnd);
+            await Task.Delay(110, ct);
+        }
+
+        SweepExistingConfirmOrOkDialogs(pid);
+
+        int accountsSynced = 0;
+        int totalApplied = 0;
+        int totalMismatches = 0;
+        string? lastErr = null;
+
+        try
+        {
+            if (applySubAccounts)
+            {
+                var teamTabs = await Task.Run(() => FindTeamMemberTabs(mainHwnd), ct);
+                if (teamTabs.Count > 0)
+                {
+                    for (int t = 0; t < teamTabs.Count; t++)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var teamTab = teamTabs[t];
+                        var (selAccOk, _, selAccErr) = await SelectTabElementAsync(mainHwnd, teamTab.Element, teamTab.NormalizedName, ct);
+                        if (!selAccOk)
+                        {
+                            lastErr = $"[{teamTab.NormalizedName}] {selAccErr}";
+                            continue;
+                        }
+
+                        await Task.Delay(130, ct);
+                        var (okAcc, appliedAcc, mismatchAcc, errAcc) =
+                            await ApplyAutoScheduleSpecsOnCurrentAccountAsync(mainHwnd, pid, tabSpecs, ct);
+
+                        if (okAcc)
+                        {
+                            accountsSynced++;
+                            totalApplied += appliedAcc;
+                            totalMismatches += mismatchAcc;
+                        }
+                        else if (!string.IsNullOrEmpty(errAcc))
+                        {
+                            lastErr = $"[{teamTab.NormalizedName}] {errAcc}";
+                        }
+
+                        if (t < teamTabs.Count - 1)
+                            await Task.Delay(80, ct);
+                    }
+
+                    try
+                    {
+                        await SelectTabElementAsync(mainHwnd, teamTabs[0].Element, teamTabs[0].NormalizedName, CancellationToken.None);
+                    }
+                    catch { }
+
+                    await QuickSaveF2WindowAsync(mainHwnd, pid, ct);
+                    return new AutoScheduleSyncWindowResult(accountsSynced > 0, accountsSynced, totalApplied, totalMismatches, lastErr);
+                }
+            }
+
+            await EnsureOnAnyTeamMemberTabAsync(mainHwnd, ct);
+            var (okSingle, appliedSingle, mismatchSingle, errSingle) =
+                await ApplyAutoScheduleSpecsOnCurrentAccountAsync(mainHwnd, pid, tabSpecs, ct);
+
+            if (okSingle)
+            {
+                accountsSynced = 1;
+                totalApplied = appliedSingle;
+                totalMismatches = mismatchSingle;
+                await QuickSaveF2WindowAsync(mainHwnd, pid, ct);
+            }
+            else
+            {
+                lastErr = errSingle;
+            }
+
+            return new AutoScheduleSyncWindowResult(accountsSynced > 0, accountsSynced, totalApplied, totalMismatches, lastErr);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return new AutoScheduleSyncWindowResult(false, accountsSynced, totalApplied, totalMismatches, ex.Message);
+        }
+    }
+
+    private static async Task<(bool Ok, int AppliedCount, int MismatchCount, string? Error)>
+        ApplyAutoScheduleSpecsOnCurrentAccountAsync(
+            IntPtr mainHwnd,
+            uint pid,
+            IReadOnlyList<AutoScheduleTabSyncSpec> tabSpecs,
+            CancellationToken ct)
+    {
+        var (mainTabOk, _, mainTabErr) = await SelectTabItemOnlyAsync(mainHwnd, "Lịch tự động", ct);
+        if (!mainTabOk)
+            return (false, 0, 0, mainTabErr ?? "Không mở được tab 'Lịch tự động'.");
+
+        await Task.Delay(120, ct);
+        var subCtx = await Task.Run(() => LocateAutoScheduleSubTabs(mainHwnd), ct);
+        if (subCtx is null || subCtx.SubTabs.Count == 0)
+            return (false, 0, 0, "Không tìm thấy các tab con trong 'Lịch tự động'.");
+
+        int applied = 0;
+        int mismatches = 0;
+
+        foreach (var tabSpec in tabSpecs)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (tabSpec.Actions.Count == 0)
+                continue;
+
+            var matchedSubTab = FindMatchingAutoScheduleSubTab(subCtx.SubTabs, tabSpec.TabTitle);
+            if (matchedSubTab is null)
+            {
+                mismatches++;
+                DebugLogger.Warn($"[Lịch tự động] PID={pid}: Không tìm thấy sub-tab '{tabSpec.TabTitle}'.");
+                continue;
+            }
+
+            var (selOk, _, _) = await SelectTabElementAsync(mainHwnd, matchedSubTab.Value.Element, matchedSubTab.Value.NormalizedTitle, ct);
+            if (!selOk)
+            {
+                mismatches++;
+                continue;
+            }
+
+            await Task.Delay(110, ct);
+
+            var settingActions = tabSpec.Actions.Where(a => a.Kind != AutoScheduleControlKind.Button).ToList();
+            var buttonActions = tabSpec.Actions.Where(a => a.Kind == AutoScheduleControlKind.Button && a.TriggerButton).ToList();
+
+            if (settingActions.Count > 0)
+            {
+                var liveElements = await Task.Run(() =>
+                {
+                    var fresh = LocateAutoScheduleSubTabs(mainHwnd);
+                    Rect rc = fresh?.ContainerBounds ?? subCtx.ContainerBounds;
+                    double minY = fresh?.ContentMinY ?? subCtx.ContentMinY;
+                    AutomationElement el = fresh?.TabContainer ?? subCtx.TabContainer;
+                    return CollectLiveSubTabElements(el, rc, minY);
+                }, ct);
+
+                foreach (var act in settingActions)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var matchedEl = MatchLiveScheduleElement(liveElements, act);
+                    if (matchedEl is null)
+                    {
+                        mismatches++;
+                        DebugLogger.Debug($"[Lịch tự động] PID={pid} [{tabSpec.TabTitle}]: Không khớp control {act.Kind} '{act.DisplayText}' (#{act.OrdinalWithinKind}).");
+                        continue;
+                    }
+
+                    bool ok = await ApplySingleScheduleControlAsync(mainHwnd, matchedEl, act, ct);
+                    if (ok)
+                        applied++;
+                    else
+                        mismatches++;
+                }
+            }
+
+            foreach (var btnAct in buttonActions)
+            {
+                ct.ThrowIfCancellationRequested();
+                var liveElements = await Task.Run(() =>
+                {
+                    var fresh = LocateAutoScheduleSubTabs(mainHwnd);
+                    Rect rc = fresh?.ContainerBounds ?? subCtx.ContainerBounds;
+                    double minY = fresh?.ContentMinY ?? subCtx.ContentMinY;
+                    AutomationElement el = fresh?.TabContainer ?? subCtx.TabContainer;
+                    return CollectLiveSubTabElements(el, rc, minY);
+                }, ct);
+
+                var btnEl = MatchLiveScheduleElement(liveElements, btnAct);
+                if (btnEl is null)
+                {
+                    mismatches++;
+                    continue;
+                }
+
+                Rect btnRc = Rect.Empty;
+                try { btnRc = btnEl.Current.BoundingRectangle; } catch { }
+                var match = new UiaButtonMatch(
+                    btnEl,
+                    btnAct.DisplayText,
+                    btnAct.NormalizedText,
+                    btnAct.AutomationId,
+                    IsEnabled: true,
+                    IsOffscreen: false,
+                    btnRc,
+                    SupportsInvoke: true,
+                    SupportsToggle: false);
+
+                var (clkOk, _, _) = await ActivateButtonAsync(mainHwnd, match, ControlClickMethod.UiAutomationInvoke, fireAndForgetForModalDialog: true, ct);
+                if (clkOk)
+                {
+                    applied++;
+                    await TryAutoConfirmDialogsAsync(pid, initialWaitMs: 350, ct);
+                }
+                else
+                {
+                    mismatches++;
+                }
+            }
+        }
+
+        return (true, applied, mismatches, null);
+    }
+
+    private static async Task<bool> ApplySingleScheduleControlAsync(
+        IntPtr mainHwnd,
+        AutomationElement el,
+        AutoScheduleActionSpec act,
+        CancellationToken ct)
+    {
+        switch (act.Kind)
+        {
+            case AutoScheduleControlKind.CheckBox:
+                if (!act.TargetChecked.HasValue)
+                    return true;
+                bool curChk = TryReadToggleState(el) == ToggleState.On;
+                if (curChk == act.TargetChecked.Value)
+                    return true;
+                await ToggleCheckBoxBackgroundAsync(mainHwnd, el, act.TargetChecked.Value, ct);
+                return TryReadToggleState(el) == (act.TargetChecked.Value ? ToggleState.On : ToggleState.Off);
+
+            case AutoScheduleControlKind.RadioButton:
+                if (act.TargetChecked != true)
+                    return true;
+                if (IsRadioSelected(el))
+                    return true;
+                return await Task.Run(() =>
+                {
+                    try
+                    {
+                        if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out object? selObj) && selObj is SelectionItemPattern sp)
+                        {
+                            sp.Select();
+                            Thread.Sleep(45);
+                            return true;
+                        }
+                        if (el.TryGetCurrentPattern(TogglePattern.Pattern, out object? togObj) && togObj is TogglePattern tp)
+                        {
+                            tp.Toggle();
+                            Thread.Sleep(45);
+                            return true;
+                        }
+                    }
+                    catch { }
+                    return false;
+                }, ct);
+
+            case AutoScheduleControlKind.ComboBox:
+                if (string.IsNullOrWhiteSpace(act.TargetText))
+                    return true;
+                return await Task.Run(() =>
+                {
+                    if (SelectComboBoxItemByText(el, act.TargetText))
+                        return true;
+                    return TrySetEditValue(el, act.TargetText);
+                }, ct);
+
+            case AutoScheduleControlKind.Edit:
+                if (act.TargetText is null)
+                    return true;
+                return await Task.Run(() => TrySetEditValue(el, act.TargetText), ct);
+
+            default:
+                return false;
+        }
+    }
+
+    private static (AutomationElement Element, string DisplayTitle, string NormalizedTitle)? FindMatchingAutoScheduleSubTab(
+        List<(AutomationElement Element, string DisplayTitle, string NormalizedTitle)> subTabs,
+        string requestedTitle)
+    {
+        string reqCompact = NormalizeScheduleTabKey(requestedTitle);
+        foreach (var st in subTabs)
+        {
+            if (string.Equals(st.NormalizedTitle, requestedTitle, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(NormalizeScheduleTabKey(st.DisplayTitle), reqCompact, StringComparison.OrdinalIgnoreCase))
+            {
+                return st;
+            }
+        }
+
+        foreach (var st in subTabs)
+        {
+            string stKey = NormalizeScheduleTabKey(st.DisplayTitle);
+            if (reqCompact.Contains("PBDOI", StringComparison.Ordinal) && stKey.Contains("PBDOI", StringComparison.Ordinal))
+                return st;
+            if (reqCompact.Contains("40NPC", StringComparison.Ordinal) && stKey.Contains("40NPC", StringComparison.Ordinal))
+                return st;
+        }
+
+        return null;
+    }
+
+    private static string NormalizeScheduleTabKey(string raw)
+    {
+        string norm = ProcessWindowScanner.NormalizeControlText(raw);
+        var sb = new System.Text.StringBuilder(norm.Length);
+        foreach (char ch in norm)
+        {
+            if (char.IsLetterOrDigit(ch))
+                sb.Append(char.ToUpperInvariant(ch));
+        }
+        return sb.ToString();
+    }
+
+    private static AutoScheduleSubTabContext? LocateAutoScheduleSubTabs(IntPtr windowHwnd)
+    {
+        try
+        {
+            AutomationElement? root = AutomationElement.FromHandle(windowHwnd);
+            if (root is null)
+                return null;
+
+            Rect mainScheduleTabRect = Rect.Empty;
+            var allTabs = root.FindAll(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+
+            var candidateSubTabs = new List<(AutomationElement El, string Disp, string Norm, Rect Bounds)>();
+
+            foreach (AutomationElement tab in allTabs)
+            {
+                try
+                {
+                    if (tab.Current.IsOffscreen || tab.Current.BoundingRectangle.IsEmpty)
+                        continue;
+
+                    string norm = ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(tab));
+                    if (norm.Equals("Lịch tự động", StringComparison.OrdinalIgnoreCase))
+                    {
+                        mainScheduleTabRect = tab.Current.BoundingRectangle;
+                        break;
+                    }
+                }
+                catch { }
+            }
+
+            double minSubTabTop = mainScheduleTabRect.IsEmpty ? 0 : mainScheduleTabRect.Bottom - 6;
+            AutomationElement? firstSubTab = null;
+
+            foreach (AutomationElement tab in allTabs)
+            {
+                try
+                {
+                    Rect r = tab.Current.BoundingRectangle;
+                    if (r.IsEmpty || r.Width <= 0 || r.Height <= 0 || tab.Current.IsOffscreen)
+                        continue;
+
+                    string disp = ExtractDisplayName(tab).Trim();
+                    string norm = ProcessWindowScanner.NormalizeControlText(disp);
+                    if (string.IsNullOrWhiteSpace(norm) || norm.Equals("Lịch tự động", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    bool isKnownSubTab =
+                        norm.Contains("Hẹn riêng", StringComparison.OrdinalIgnoreCase)
+                        || norm.Contains("dị giới", StringComparison.OrdinalIgnoreCase)
+                        || norm.Contains("PB đội", StringComparison.OrdinalIgnoreCase)
+                        || norm.Contains("40NPC", StringComparison.OrdinalIgnoreCase)
+                        || norm.Contains("40 NPC", StringComparison.OrdinalIgnoreCase)
+                        || norm.Contains("Tự Động Toàn Team", StringComparison.OrdinalIgnoreCase);
+
+                    if ((r.Top >= minSubTabTop && !mainScheduleTabRect.IsEmpty) || isKnownSubTab)
+                    {
+                        firstSubTab ??= tab;
+                        candidateSubTabs.Add((tab, disp, norm, r));
+                    }
+                }
+                catch { }
+            }
+
+            if (firstSubTab is null)
+                return null;
+
+            AutomationElement? subTabContainer = TreeWalker.ControlViewWalker.GetParent(firstSubTab);
+            while (subTabContainer is not null && subTabContainer.Current.ControlType != ControlType.Tab)
+            {
+                subTabContainer = TreeWalker.ControlViewWalker.GetParent(subTabContainer);
+            }
+
+            if (subTabContainer is null)
+                return null;
+
+            Rect containerRc = subTabContainer.Current.BoundingRectangle;
+            var directSubTabs = new List<(AutomationElement Element, string DisplayTitle, string NormalizedTitle, double Left, double Bottom)>();
+
+            var directTabItems = subTabContainer.FindAll(TreeScope.Children,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+
+            foreach (AutomationElement ti in directTabItems)
+            {
+                try
+                {
+                    Rect r = ti.Current.BoundingRectangle;
+                    if (r.IsEmpty || r.Width <= 0 || r.Height <= 0)
+                        continue;
+
+                    string disp = ExtractDisplayName(ti).Trim();
+                    string norm = ProcessWindowScanner.NormalizeControlText(disp);
+                    if (string.IsNullOrWhiteSpace(norm))
+                        continue;
+
+                    directSubTabs.Add((ti, disp, norm, r.Left, r.Bottom));
+                }
+                catch { }
+            }
+
+            if (directSubTabs.Count == 0 && candidateSubTabs.Count > 0)
+            {
+                foreach (var c in candidateSubTabs)
+                    directSubTabs.Add((c.El, c.Disp, c.Norm, c.Bounds.Left, c.Bounds.Bottom));
+            }
+
+            if (directSubTabs.Count == 0)
+                return null;
+
+            double contentMinY = directSubTabs.Max(x => x.Bottom) - 2;
+            var ordered = directSubTabs
+                .OrderBy(x => x.Left)
+                .Select(x => (x.Element, x.DisplayTitle, x.NormalizedTitle))
+                .ToList();
+
+            return new AutoScheduleSubTabContext(subTabContainer, containerRc, contentMinY, ordered);
+        }
+        catch (Exception ex)
+        {
+            DebugLogger.Debug($"LocateAutoScheduleSubTabs lỗi: {ex.Message}");
+            return null;
+        }
+    }
+
+    private sealed record LiveScheduleElementInfo(
+        AutomationElement Element,
+        AutoScheduleControlKind Kind,
+        string DisplayText,
+        string NormalizedText,
+        string AutomationId,
+        int OrdinalWithinKind,
+        Rect Bounds);
+
+    private static List<LiveScheduleElementInfo> CollectLiveSubTabElements(
+        AutomationElement container,
+        Rect containerRect,
+        double contentMinY)
+    {
+        var rawByKind = new Dictionary<AutoScheduleControlKind, List<(AutomationElement El, string Disp, string Norm, string AutoId, Rect Bounds)>>
+        {
+            [AutoScheduleControlKind.CheckBox] = [],
+            [AutoScheduleControlKind.RadioButton] = [],
+            [AutoScheduleControlKind.ComboBox] = [],
+            [AutoScheduleControlKind.Edit] = [],
+            [AutoScheduleControlKind.Button] = []
+        };
+
+        var cond = new OrCondition(
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.RadioButton),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ComboBox),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+
+        foreach (AutomationElement el in container.FindAll(TreeScope.Descendants, cond))
+        {
+            try
+            {
+                if (el.Current.IsOffscreen)
+                    continue;
+
+                Rect r = el.Current.BoundingRectangle;
+                if (r.IsEmpty || r.Width <= 4 || r.Height <= 4)
+                    continue;
+
+                if (r.Top < contentMinY || (!containerRect.IsEmpty && r.Bottom > containerRect.Bottom + 8))
+                    continue;
+
+                ControlType ct = el.Current.ControlType;
+                AutoScheduleControlKind kind;
+                if (ct == ControlType.CheckBox)
+                    kind = AutoScheduleControlKind.CheckBox;
+                else if (ct == ControlType.RadioButton)
+                    kind = AutoScheduleControlKind.RadioButton;
+                else if (ct == ControlType.ComboBox)
+                    kind = AutoScheduleControlKind.ComboBox;
+                else if (ct == ControlType.Edit)
+                {
+                    var parent = TreeWalker.ControlViewWalker.GetParent(el);
+                    if (parent is not null && parent.Current.ControlType == ControlType.ComboBox)
+                        continue;
+                    kind = AutoScheduleControlKind.Edit;
+                }
+                else
+                {
+                    var parent = TreeWalker.ControlViewWalker.GetParent(el);
+                    if (parent is not null &&
+                        (parent.Current.ControlType == ControlType.ComboBox
+                         || parent.Current.ControlType == ControlType.ScrollBar
+                         || parent.Current.ControlType == ControlType.TabItem))
+                        continue;
+                    kind = AutoScheduleControlKind.Button;
+                }
+
+                string disp = ExtractDisplayName(el).Trim();
+                string norm = ProcessWindowScanner.NormalizeControlText(disp);
+                string autoId = el.Current.AutomationId ?? string.Empty;
+                rawByKind[kind].Add((el, disp, norm, autoId, r));
+            }
+            catch { }
+        }
+
+        var result = new List<LiveScheduleElementInfo>();
+        foreach (var (kind, list) in rawByKind)
+        {
+            var sorted = list
+                .OrderBy(x => Math.Round(x.Bounds.Top / 8.0))
+                .ThenBy(x => x.Bounds.Left)
+                .ToList();
+
+            for (int i = 0; i < sorted.Count; i++)
+            {
+                var item = sorted[i];
+                result.Add(new LiveScheduleElementInfo(
+                    item.El,
+                    kind,
+                    item.Disp,
+                    item.Norm,
+                    item.AutoId,
+                    OrdinalWithinKind: i,
+                    item.Bounds));
+            }
+        }
+
+        return result;
+    }
+
+    private static AutomationElement? MatchLiveScheduleElement(
+        List<LiveScheduleElementInfo> liveElements,
+        AutoScheduleActionSpec spec)
+    {
+        var sameKind = liveElements.Where(x => x.Kind == spec.Kind).ToList();
+        if (sameKind.Count == 0)
+            return null;
+
+        if (!string.IsNullOrWhiteSpace(spec.AutomationId))
+        {
+            var byId = sameKind.FirstOrDefault(x =>
+                string.Equals(x.AutomationId, spec.AutomationId, StringComparison.OrdinalIgnoreCase));
+            if (byId is not null)
+                return byId.Element;
+        }
+
+        if (!string.IsNullOrWhiteSpace(spec.NormalizedText))
+        {
+            var byName = sameKind
+                .Where(x => string.Equals(x.NormalizedText, spec.NormalizedText, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(x => Math.Abs(x.OrdinalWithinKind - spec.OrdinalWithinKind))
+                .FirstOrDefault();
+            if (byName is not null)
+                return byName.Element;
+        }
+
+        return spec.OrdinalWithinKind >= 0 && spec.OrdinalWithinKind < sameKind.Count
+            ? sameKind[spec.OrdinalWithinKind].Element
+            : null;
+    }
+
+    private static AutoScheduleSubTabSnapshot ReadSubTabControlsSnapshot(
+        AutomationElement container,
+        Rect containerRect,
+        double contentMinY,
+        int tabIndex,
+        string tabTitle)
+    {
+        var liveControls = CollectLiveSubTabElements(container, containerRect, contentMinY);
+        var rawTexts = new List<(string Text, Rect Bounds)>();
+
+        try
+        {
+            var textCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text);
+            foreach (AutomationElement txtEl in container.FindAll(TreeScope.Descendants, textCond))
+            {
+                try
+                {
+                    if (txtEl.Current.IsOffscreen)
+                        continue;
+
+                    Rect r = txtEl.Current.BoundingRectangle;
+                    if (r.IsEmpty || r.Width <= 0 || r.Height <= 0)
+                        continue;
+
+                    if (r.Top < contentMinY || (!containerRect.IsEmpty && r.Bottom > containerRect.Bottom + 8))
+                        continue;
+
+                    bool insideInteractiveControl = false;
+                    var p = TreeWalker.ControlViewWalker.GetParent(txtEl);
+                    for (int depth = 0; depth < 3 && p is not null; depth++)
+                    {
+                        var pct = p.Current.ControlType;
+                        if (pct == ControlType.CheckBox
+                            || pct == ControlType.RadioButton
+                            || pct == ControlType.Button
+                            || pct == ControlType.ComboBox
+                            || pct == ControlType.TabItem
+                            || pct == ControlType.ListItem)
+                        {
+                            insideInteractiveControl = true;
+                            break;
+                        }
+                        if (p == container)
+                            break;
+                        p = TreeWalker.ControlViewWalker.GetParent(p);
+                    }
+
+                    if (insideInteractiveControl)
+                        continue;
+
+                    string text = ExtractDisplayName(txtEl).Trim();
+                    if (!string.IsNullOrWhiteSpace(text))
+                        rawTexts.Add((text, r));
+                }
+                catch { }
+            }
+        }
+        catch { }
+
+        double originX = double.MaxValue;
+        double originY = double.MaxValue;
+        foreach (var lc in liveControls)
+        {
+            originX = Math.Min(originX, lc.Bounds.Left);
+            originY = Math.Min(originY, lc.Bounds.Top);
+        }
+        foreach (var lt in rawTexts)
+        {
+            originX = Math.Min(originX, lt.Bounds.Left);
+            originY = Math.Min(originY, lt.Bounds.Top);
+        }
+        if (originX == double.MaxValue) originX = containerRect.Left + 8;
+        if (originY == double.MaxValue) originY = contentMinY + 6;
+
+        var snapshots = new List<AutoScheduleControlSnapshot>();
+        foreach (var lc in liveControls)
+        {
+            double midY = lc.Bounds.Top + lc.Bounds.Height / 2.0;
+            string prefix = rawTexts
+                .Where(t => Math.Abs((t.Bounds.Top + t.Bounds.Height / 2.0) - midY) <= 14
+                         && t.Bounds.Right <= lc.Bounds.Left + 10)
+                .OrderByDescending(t => t.Bounds.Right)
+                .Select(t => t.Text)
+                .FirstOrDefault() ?? string.Empty;
+
+            bool isChecked = false;
+            string textVal = string.Empty;
+            var comboItems = new List<string>();
+
+            switch (lc.Kind)
+            {
+                case AutoScheduleControlKind.CheckBox:
+                    isChecked = TryReadToggleState(lc.Element) == ToggleState.On;
+                    break;
+                case AutoScheduleControlKind.RadioButton:
+                    isChecked = IsRadioSelected(lc.Element);
+                    break;
+                case AutoScheduleControlKind.Edit:
+                    textVal = TryReadEditValue(lc.Element) ?? string.Empty;
+                    break;
+                case AutoScheduleControlKind.ComboBox:
+                    comboItems = ReadComboBoxItems(lc.Element, out textVal);
+                    break;
+            }
+
+            snapshots.Add(new AutoScheduleControlSnapshot(
+                Id: $"tab{tabIndex}_{lc.Kind}_{lc.OrdinalWithinKind}",
+                Kind: lc.Kind,
+                DisplayText: lc.DisplayText,
+                NormalizedText: lc.NormalizedText,
+                PrefixLabel: prefix,
+                AutomationId: lc.AutomationId,
+                OrdinalWithinKind: lc.OrdinalWithinKind,
+                RelX: Math.Max(0, lc.Bounds.Left - originX),
+                RelY: Math.Max(0, lc.Bounds.Top - originY),
+                Width: Math.Max(20, lc.Bounds.Width),
+                Height: Math.Max(18, lc.Bounds.Height),
+                IsChecked: isChecked,
+                TextValue: textVal,
+                ComboItems: comboItems));
+        }
+
+        var notes = rawTexts
+            .Select(t =>
+            {
+                bool isBlue = t.Text.EndsWith(':') || t.Text.StartsWith("Dang ", StringComparison.OrdinalIgnoreCase);
+                return new AutoScheduleTextLine(
+                    t.Text,
+                    Math.Max(0, t.Bounds.Left - originX),
+                    Math.Max(0, t.Bounds.Top - originY),
+                    isBlue);
+            })
+            .ToList();
+
+        return new AutoScheduleSubTabSnapshot(tabIndex, tabTitle, snapshots, notes, null);
+    }
+
+    #endregion
+
     private static async Task PostWpfBackgroundDoubleClickMessagesAsync(
         IntPtr mainHwnd,
         IntPtr clientLParam,

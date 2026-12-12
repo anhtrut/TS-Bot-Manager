@@ -67,11 +67,17 @@ public sealed class MainForm : Form
     private ShimmerHeaderButton _btnAntiBanIp = null!;
 
     // 3 khu vực chính có thể thu nhỏ & quét vệt xanh hướng dẫn khi mở app
+    private Panel _mainScrollPanel = null!;
     private SectionCard _cardSection1 = null!;
     private SectionCard _cardSection2 = null!;
     private SectionCard _cardSection3 = null!;
+    private readonly List<Control> _section1FixedTopControls = [];
     private bool _isStartupSweepRunning;
     private bool _userToggledSection1Manually;
+    private bool _isProgrammaticSectionCollapse;
+    private readonly HashSet<SectionCard> _wasAutoCollapsedSections = [];
+    private readonly HashSet<SectionCard> _pinnedOpenSections = [];
+    private bool _isLayingOutSections;
 
     // Khu vực 1: Khởi chạy ứng dụng
     private TextBox _txtExePath = null!;
@@ -126,6 +132,7 @@ public sealed class MainForm : Form
     private Button _btnAllaQuickSaveF2 = null!;
     private Button _btnAllaShop = null!;
     private Button _btnAllaCheckLo = null!;
+    private Button _btnAllaAutoSchedule = null!;
     private ContextMenuStrip _flowContextMenu = null!;
 
     // Khu vực 3: Tự động Thay Team theo lịch trình (Chế độ Luân phiên)
@@ -207,49 +214,202 @@ public sealed class MainForm : Form
         var statusBar = BuildStatusBar();
 
         // Bố cục 1 cột dọc gọn gàng (Khu vực 1 -> Khu vực 2 -> Khu vực 3) thân thiện VPS / điều khiển qua điện thoại.
-        // Mặc định cả 3 khu vực đều thu gọn; sau hoạt ảnh quét tiêu đề khi mở app lần đầu sẽ tự sổ Khu vực 1 ra.
-        var mainScrollPanel = new Panel
+        // Khi Khu vực 1 mở ra, phần mềm tự tính toán kích thước để Khu vực 2 & 3 luôn nằm gọn ở đáy cửa sổ.
+        _mainScrollPanel = new Panel
         {
             Dock = DockStyle.Fill,
             AutoScroll = true,
             BackColor = ThemeColors.PageBackground,
-            Padding = new Padding(10, 8, 10, 8)
-        };
-
-        var stackLayout = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 1,
-            RowCount = 3,
-            BackColor = ThemeColors.PageBackground,
-            Margin = new Padding(0),
             Padding = new Padding(0)
         };
-        stackLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        stackLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        stackLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        stackLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var section1Card = BuildCombinedLaunchAndProcessSection();
         var section2Card = BuildWindowControlSection();
         var section3Card = BuildScheduleSectionCard();
 
-        section1Card.CollapsedChanged += (_, _) =>
+        void HandleSectionCollapsedChanged(SectionCard toggled)
         {
-            if (_isStartupSweepRunning)
+            if (_isProgrammaticSectionCollapse)
+                return;
+
+            if (_isStartupSweepRunning && toggled == section1Card)
                 _userToggledSection1Manually = true;
-        };
 
-        stackLayout.Controls.Add(section1Card, 0, 0);
-        stackLayout.Controls.Add(section2Card, 0, 1);
-        stackLayout.Controls.Add(section3Card, 0, 2);
-        mainScrollPanel.Controls.Add(stackLayout);
+            if (!toggled.IsCollapsed)
+            {
+                // Nếu người dùng chủ động mở lại một khu vực từng bị tự đóng -> giữ cố định, không tự đóng khu vực này nữa
+                if (_wasAutoCollapsedSections.Contains(toggled))
+                {
+                    _pinnedOpenSections.Add(toggled);
+                }
+                else
+                {
+                    // Thu gọn thông minh toàn bộ các khu vực khác đang mở mà chưa bị ghim (áp dụng cho cả 1, 2 và 3)
+                    SectionCard[] allSections = [section1Card, section2Card, section3Card];
+                    _isProgrammaticSectionCollapse = true;
+                    try
+                    {
+                        foreach (var other in allSections)
+                        {
+                            if (other != toggled && !other.IsCollapsed && !_pinnedOpenSections.Contains(other))
+                            {
+                                other.SetCollapsed(true);
+                                _wasAutoCollapsedSections.Add(other);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        _isProgrammaticSectionCollapse = false;
+                    }
+                }
+            }
 
-        Controls.Add(mainScrollPanel);
+            LayoutAccordionSections();
+        }
+
+        section1Card.CollapsedChanged += (_, _) => HandleSectionCollapsedChanged(section1Card);
+        section2Card.CollapsedChanged += (_, _) => HandleSectionCollapsedChanged(section2Card);
+        section3Card.CollapsedChanged += (_, _) => HandleSectionCollapsedChanged(section3Card);
+
+        _mainScrollPanel.Controls.Add(section1Card);
+        _mainScrollPanel.Controls.Add(section2Card);
+        _mainScrollPanel.Controls.Add(section3Card);
+        _mainScrollPanel.Resize += (_, _) => LayoutAccordionSections();
+
+        Controls.Add(_mainScrollPanel);
         Controls.Add(statusBar);
         Controls.Add(header);
+
+        LayoutAccordionSections();
+    }
+
+    private void LayoutAccordionSections()
+    {
+        if (_isLayingOutSections || _mainScrollPanel is null || _cardSection1 is null || _cardSection2 is null || _cardSection3 is null)
+            return;
+
+        _isLayingOutSections = true;
+        _mainScrollPanel.SuspendLayout();
+        try
+        {
+            const int padX = 10;
+            const int padTop = 6;
+            const int padBottom = 6;
+            const int cardGap = 6;
+            const int minGridHeight = 125;
+
+            int clientW = Math.Max(340, _mainScrollPanel.ClientSize.Width);
+            int clientH = Math.Max(200, _mainScrollPanel.ClientSize.Height);
+            int availW = Math.Max(320, clientW - padX * 2);
+            int availTotalH = Math.Max(180, clientH - padTop - padBottom);
+
+            int h2 = GetAccordionCardHeight(_cardSection2, availW);
+            int h3 = GetAccordionCardHeight(_cardSection3, availW);
+
+            int h1;
+            if (_cardSection1.IsCollapsed)
+            {
+                h1 = _cardSection1.HeaderHeight + 2;
+            }
+            else
+            {
+                int fixedTopH = ComputeSection1FixedTopHeight(availW);
+                int minS1H = fixedTopH + minGridHeight;
+                int remainingForS1 = availTotalH - h2 - h3 - cardGap * 2;
+                h1 = Math.Max(minS1H, remainingForS1);
+            }
+
+            int totalNeededH = padTop + h1 + cardGap + h2 + cardGap + h3 + padBottom;
+            bool needsVScroll = totalNeededH > clientH;
+
+            _mainScrollPanel.AutoScrollMinSize = needsVScroll ? new Size(0, totalNeededH) : Size.Empty;
+
+            // Tính lại theo chiều rộng thực tế sau khi có/bỏ thanh cuộn dọc
+            int effectiveClientW = Math.Max(340, _mainScrollPanel.ClientSize.Width);
+            int effectiveW = Math.Max(320, effectiveClientW - padX * 2);
+            if (effectiveW != availW)
+            {
+                availW = effectiveW;
+                h2 = GetAccordionCardHeight(_cardSection2, availW);
+                h3 = GetAccordionCardHeight(_cardSection3, availW);
+                if (!_cardSection1.IsCollapsed)
+                {
+                    int fixedTopH = ComputeSection1FixedTopHeight(availW);
+                    int minS1H = fixedTopH + minGridHeight;
+                    int remainingForS1 = availTotalH - h2 - h3 - cardGap * 2;
+                    h1 = Math.Max(minS1H, remainingForS1);
+                    totalNeededH = padTop + h1 + cardGap + h2 + cardGap + h3 + padBottom;
+                    _mainScrollPanel.AutoScrollMinSize = totalNeededH > clientH ? new Size(0, totalNeededH) : Size.Empty;
+                }
+            }
+
+            int y = padTop + _mainScrollPanel.AutoScrollPosition.Y;
+            _cardSection1.SetBounds(padX, y, availW, h1);
+            y += h1 + cardGap;
+
+            _cardSection2.SetBounds(padX, y, availW, h2);
+            y += h2 + cardGap;
+
+            _cardSection3.SetBounds(padX, y, availW, h3);
+        }
+        finally
+        {
+            _mainScrollPanel.ResumeLayout(true);
+            _isLayingOutSections = false;
+        }
+    }
+
+    private int ComputeSection1FixedTopHeight(int cardWidth)
+    {
+        int innerW = Math.Max(200, cardWidth - 2 - _cardSection1.Body.Padding.Horizontal);
+        int height = _cardSection1.HeaderHeight + 2 + _cardSection1.Body.Padding.Vertical;
+
+        foreach (Control child in _section1FixedTopControls)
+        {
+            if (!child.Visible)
+                continue;
+
+            int ch;
+            if (child == _groupBarPanel)
+            {
+                int flowW = Math.Max(120, innerW - _groupBarPanel.Padding.Horizontal);
+                ch = _groupButtonsFlow.GetPreferredSize(new Size(flowW, 0)).Height + _groupBarPanel.Padding.Vertical;
+            }
+            else if (child is FlowLayoutPanel or Label)
+            {
+                ch = Math.Max(child.MinimumSize.Height, child.GetPreferredSize(new Size(innerW, 0)).Height);
+            }
+            else
+            {
+                ch = child.Height;
+            }
+            height += ch;
+        }
+
+        return height;
+    }
+
+    private static int GetAccordionCardHeight(SectionCard card, int cardWidth)
+    {
+        if (card.IsCollapsed)
+            return card.HeaderHeight + 2;
+
+        int innerW = Math.Max(200, cardWidth - 2 - card.Body.Padding.Horizontal);
+        int bodyH = card.Body.Padding.Vertical;
+
+        foreach (Control child in card.Body.Controls)
+        {
+            if (!child.Visible)
+                continue;
+
+            int ch = child is FlowLayoutPanel or Label
+                ? Math.Max(child.MinimumSize.Height, child.GetPreferredSize(new Size(innerW, 0)).Height)
+                : child.Height;
+            bodyH += ch;
+        }
+
+        return card.HeaderHeight + 2 + bodyH;
     }
 
     private Panel BuildHeaderBar()
@@ -419,9 +579,21 @@ public sealed class MainForm : Form
             await Task.Delay(120);
             if (IsDisposed) return;
 
-            if (!_userToggledSection1Manually && _cardSection1.IsCollapsed)
+            if (!_userToggledSection1Manually
+                && _cardSection1.IsCollapsed
+                && _cardSection2.IsCollapsed
+                && _cardSection3.IsCollapsed)
             {
-                _cardSection1.SetCollapsed(false);
+                _isProgrammaticSectionCollapse = true;
+                try
+                {
+                    _cardSection1.SetCollapsed(false);
+                }
+                finally
+                {
+                    _isProgrammaticSectionCollapse = false;
+                }
+                LayoutAccordionSections();
             }
         }
         catch { }
@@ -473,26 +645,12 @@ public sealed class MainForm : Form
     private SectionCard BuildScheduleSectionCard()
     {
         // Khu vực 3 mặc định luôn thu nhỏ khi mở ứng dụng
-        _cardSection3 = new SectionCard("3. TỰ ĐỘNG THAY TEAM THEO LỊCH TRÌNH", ThemeColors.Primary, fillBody: false, collapsible: true, startCollapsed: true)
+        _cardSection3 = new SectionCard("3. TỰ ĐỘNG THAY TEAM THEO LỊCH TRÌNH", ThemeColors.Primary, fillBody: true, collapsible: true, startCollapsed: true)
         {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            Margin = new Padding(0)
+            Dock = DockStyle.None,
+            AutoSize = false
         };
         var card = _cardSection3;
-
-        var rotLayout = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 1,
-            RowCount = 4,
-            Margin = new Padding(0)
-        };
-        rotLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        for (int r = 0; r < 4; r++)
-            rotLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         // Hàng 1: Đường dẫn thư mục Config Bank (full width gọn cho VPS/Mobile)
         var rotDirRow = new TableLayoutPanel
@@ -500,7 +658,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Top,
             Height = 28,
             ColumnCount = 3,
-            Margin = new Padding(0, 0, 0, 5)
+            Padding = new Padding(0, 0, 0, 2)
         };
         rotDirRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         rotDirRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
@@ -530,7 +688,7 @@ public sealed class MainForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             WrapContents = true,
-            Margin = new Padding(0, 0, 0, 4)
+            Padding = new Padding(0, 2, 0, 2)
         };
 
         _cmbRotHour = new ComboBox
@@ -572,7 +730,7 @@ public sealed class MainForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             WrapContents = true,
-            Margin = new Padding(0, 0, 0, 4)
+            Padding = new Padding(0, 1, 0, 4)
         };
 
         _chkRotUseSpecial = new CheckBox
@@ -656,52 +814,23 @@ public sealed class MainForm : Form
             ReadOnly = true
         });
 
-        rotLayout.Controls.Add(rotDirRow, 0, 0);
-        rotLayout.Controls.Add(rotBar, 0, 1);
-        rotLayout.Controls.Add(rotSpecialRow, 0, 2);
-        rotLayout.Controls.Add(_gridRotationSlots, 0, 3);
-
-        card.Body.Controls.Add(rotLayout);
+        // WinForms Dock=Top xếp từ dưới lên theo thứ tự Add
+        card.Body.Controls.Add(_gridRotationSlots);
+        card.Body.Controls.Add(rotSpecialRow);
+        card.Body.Controls.Add(rotBar);
+        card.Body.Controls.Add(rotDirRow);
         return card;
     }
 
     private SectionCard BuildCombinedLaunchAndProcessSection()
     {
         // Mặc định thu gọn lúc mở app; sau hoạt ảnh quét tiêu đề sẽ tự động sổ Khu vực 1 ra
-        _cardSection1 = new SectionCard("1. CHỌN TIẾN TRÌNH ĐIỀU KHIỂN", ThemeColors.Primary, fillBody: false, collapsible: true, startCollapsed: true)
+        _cardSection1 = new SectionCard("1. CHỌN TIẾN TRÌNH ĐIỀU KHIỂN", ThemeColors.Primary, fillBody: true, collapsible: true, startCollapsed: true)
         {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            Margin = new Padding(0, 0, 0, 8)
+            Dock = DockStyle.None,
+            AutoSize = false
         };
         var card = _cardSection1;
-
-        var bodyLayout = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 1,
-            RowCount = 5,
-            Margin = new Padding(0)
-        };
-        bodyLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        for (int r = 0; r < 5; r++)
-            bodyLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-        // PHẦN TRÊN: Khởi chạy ứng dụng gọn nhẹ
-        var launchLayout = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 1,
-            RowCount = 4,
-            Margin = new Padding(0)
-        };
-        launchLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        for (int r = 0; r < 4; r++)
-            launchLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         // Hàng 1: Đường dẫn file .exe
         var pathRow = new TableLayoutPanel
@@ -709,7 +838,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Top,
             Height = 28,
             ColumnCount = 4,
-            Margin = new Padding(0, 0, 0, 5)
+            Padding = new Padding(0, 0, 0, 2)
         };
         pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         pathRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -737,7 +866,6 @@ public sealed class MainForm : Form
         pathRow.Controls.Add(_txtExePath, 1, 0);
         pathRow.Controls.Add(_btnBrowseExe, 2, 0);
         pathRow.Controls.Add(_btnAutoFindExe, 3, 0);
-        launchLayout.Controls.Add(pathRow, 0, 0);
 
         // Hàng 2: Số lượng | Độ trễ | Nút nhỏ Bắt đầu mở | Nút nhỏ Dừng (tắt hàng loạt)
         var launchCtrlRow = new FlowLayoutPanel
@@ -746,7 +874,7 @@ public sealed class MainForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             WrapContents = true,
-            Margin = new Padding(0, 0, 0, 4)
+            Padding = new Padding(0, 2, 0, 2)
         };
 
         _numLaunchCount = CreateNumeric(1, 100, 10, 52);
@@ -762,28 +890,30 @@ public sealed class MainForm : Form
         launchCtrlRow.Controls.Add(_numLaunchDelay);
         launchCtrlRow.Controls.Add(_btnStartLaunch);
         launchCtrlRow.Controls.Add(_btnStopLaunch);
-        launchLayout.Controls.Add(launchCtrlRow, 0, 1);
 
-        // Hàng 3: Thanh tiến độ mỏng
-        _launchProgress = new ProgressBar
+        // Hàng 3: Thanh tiến độ mỏng gọn
+        var progressWrap = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 6,
-            Style = ProgressBarStyle.Continuous,
-            Value = 0,
-            Margin = new Padding(0, 0, 0, 5)
+            Height = 9,
+            Padding = new Padding(0, 2, 0, 2)
         };
-        launchLayout.Controls.Add(_launchProgress, 0, 2);
+        _launchProgress = new ProgressBar
+        {
+            Dock = DockStyle.Fill,
+            Style = ProgressBarStyle.Continuous,
+            Value = 0
+        };
+        progressWrap.Controls.Add(_launchProgress);
 
-        // Hàng 4: Kích cỡ & Xếp chồng cửa sổ
+        // Hàng 4: Kích cỡ & Xếp chồng cửa sổ (loại bỏ hoàn toàn khoảng trắng thừa)
         var sizeRow = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             WrapContents = true,
-            Padding = new Padding(0),
-            Margin = new Padding(0, 0, 0, 2)
+            Padding = new Padding(0, 1, 0, 2)
         };
 
         _cmbWindowSizePreset = new ComboBox
@@ -820,15 +950,17 @@ public sealed class MainForm : Form
         sizeRow.Controls.Add(_numCustomH);
         sizeRow.Controls.Add(_btnApplyWindowSize);
         sizeRow.Controls.Add(_btnArrangeCascade);
-        launchLayout.Controls.Add(sizeRow, 0, 3);
 
-        // PHẦN DƯỚI: Thanh chọn tiến trình + Bảng danh sách cửa sổ
+        var dividerWrap = MakeDivider();
+
+        // PHẦN DƯỚI: Thanh chọn tiến trình + Nhóm + Bảng danh sách cửa sổ
         var toolbar = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             WrapContents = true,
-            Padding = new Padding(0, 2, 0, 5)
+            Padding = new Padding(0, 2, 0, 4)
         };
 
         _btnScanProcesses = MakeCompactControlButton("🔍 Quét lại", ThemeColors.Primary, Color.White, ThemeColors.PrimaryHover);
@@ -863,8 +995,7 @@ public sealed class MainForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Visible = false,
             BackColor = Color.FromArgb(241, 245, 249),
-            Padding = new Padding(8, 5, 8, 5),
-            Margin = new Padding(0, 0, 0, 5)
+            Padding = new Padding(8, 4, 8, 6)
         };
         _groupBarPanel.Paint += (_, e) =>
         {
@@ -895,9 +1026,8 @@ public sealed class MainForm : Form
 
         _gridWindows = new ModernDataGridView
         {
-            Dock = DockStyle.Top,
-            Height = 195,
-            Margin = new Padding(0, 2, 0, 0)
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0)
         };
 
         _gridWindows.Columns.Add(new DataGridViewCheckBoxColumn
@@ -945,38 +1075,30 @@ public sealed class MainForm : Form
             ReadOnly = true
         });
 
-        bodyLayout.Controls.Add(launchLayout, 0, 0);
-        bodyLayout.Controls.Add(MakeDivider(), 0, 1);
-        bodyLayout.Controls.Add(toolbar, 0, 2);
-        bodyLayout.Controls.Add(_groupBarPanel, 0, 3);
-        bodyLayout.Controls.Add(_gridWindows, 0, 4);
-        card.Body.Controls.Add(bodyLayout);
+        _section1FixedTopControls.Clear();
+        _section1FixedTopControls.AddRange([pathRow, launchCtrlRow, progressWrap, sizeRow, dividerWrap, toolbar, _groupBarPanel]);
+
+        // Đặt _gridWindows Fill ở đáy (index 0) và xếp các hàng điều khiển Dock=Top từ dưới lên để triệt tiêu hoàn toàn khoảng trống thừa
+        card.Body.Controls.Add(_gridWindows);
+        card.Body.Controls.Add(_groupBarPanel);
+        card.Body.Controls.Add(toolbar);
+        card.Body.Controls.Add(dividerWrap);
+        card.Body.Controls.Add(sizeRow);
+        card.Body.Controls.Add(progressWrap);
+        card.Body.Controls.Add(launchCtrlRow);
+        card.Body.Controls.Add(pathRow);
         return card;
     }
 
     private SectionCard BuildWindowControlSection()
     {
         // Khu vực 2 nằm ngay dưới Khu vực 1 và mặc định thu gọn để giao diện gọn gàng cho VPS/Mobile
-        _cardSection2 = new SectionCard("2. ĐIỀU KHIỂN BOT", ThemeColors.Primary, fillBody: false, collapsible: true, startCollapsed: true)
+        _cardSection2 = new SectionCard("2. ĐIỀU KHIỂN BOT", ThemeColors.Primary, fillBody: true, collapsible: true, startCollapsed: true)
         {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            Margin = new Padding(0, 0, 0, 8)
+            Dock = DockStyle.None,
+            AutoSize = false
         };
         var card = _cardSection2;
-
-        var bodyLayout = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 1,
-            RowCount = 5,
-            Margin = new Padding(0)
-        };
-        bodyLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        for (int r = 0; r < 5; r++)
-            bodyLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         // VÙNG A: Cài đặt Delay giữa các tiến trình & Log All (giây)
         var topActionRow = new FlowLayoutPanel
@@ -1002,7 +1124,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Top,
             Height = 28,
             ColumnCount = 4,
-            Margin = new Padding(0, 0, 0, 2)
+            Margin = new Padding(0)
         };
         configBankRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         configBankRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -1032,15 +1154,17 @@ public sealed class MainForm : Form
         configBankRow.Controls.Add(_btnBrowseConfigBank, 2, 0);
         configBankRow.Controls.Add(_btnPickConfigFiles, 3, 0);
 
-        // VÙNG C: Khu vực nút điều khiển Alla AI tối giản (đã bỏ tab Nhật ký Debug)
+        // VÙNG C: Khu vực nút điều khiển Alla AI tối giản (chiều cao cố định 3 hàng x 40px + 4px = 124px)
         var allaControlPanel = BuildAllaAiControlPanel();
+        allaControlPanel.AutoSize = false;
+        allaControlPanel.Height = 124;
 
-        bodyLayout.Controls.Add(topActionRow, 0, 0);
-        bodyLayout.Controls.Add(MakeDivider(), 0, 1);
-        bodyLayout.Controls.Add(configBankRow, 0, 2);
-        bodyLayout.Controls.Add(MakeDivider(), 0, 3);
-        bodyLayout.Controls.Add(allaControlPanel, 0, 4);
-        card.Body.Controls.Add(bodyLayout);
+        // Dock=Top xếp từ dưới lên theo thứ tự Add
+        card.Body.Controls.Add(allaControlPanel);
+        card.Body.Controls.Add(MakeDivider());
+        card.Body.Controls.Add(configBankRow);
+        card.Body.Controls.Add(MakeDivider());
+        card.Body.Controls.Add(topActionRow);
         return card;
     }
 
@@ -1069,13 +1193,19 @@ public sealed class MainForm : Form
 
     private static Panel MakeDivider()
     {
-        return new Panel
+        var wrap = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 1,
-            BackColor = ThemeColors.Border,
-            Margin = new Padding(0, 4, 0, 6)
+            Height = 9,
+            BackColor = Color.White,
+            Padding = new Padding(0, 4, 0, 4)
         };
+        wrap.Controls.Add(new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = ThemeColors.Border
+        });
+        return wrap;
     }
 
     private Panel BuildAllaAiControlPanel()
@@ -1091,21 +1221,23 @@ public sealed class MainForm : Form
         };
         panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
-        // Hàng 1 (4 cột bằng nhau 25%): Log All | Dis All | Chạy Train | Dừng Train
-        var mainButtonsGrid = CreateEqualButtonRowGrid(columnCount: 4, rowHeight: 40);
+        // Hàng 1 (5 cột bằng nhau 20%): Log All | Dis All | Chạy Train | Dừng Train | Lưu (F2)
+        var mainButtonsGrid = CreateEqualButtonRowGrid(columnCount: 5, rowHeight: 40);
 
         _btnAllaLogAll = MakeCoreAllaButton("Log All", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
         _btnAllaDisAll = MakeCoreAllaButton("Dis All", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
         _btnAllaStartTrain = MakeCoreAllaButton("Chạy Train", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
         _btnAllaStopTrain = MakeCoreAllaButton("Dừng Train", Color.FromArgb(254, 242, 242), ThemeColors.Danger);
+        _btnAllaQuickSaveF2 = MakeCoreAllaButton("Lưu (F2)", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
 
         mainButtonsGrid.Controls.Add(_btnAllaLogAll, 0, 0);
         mainButtonsGrid.Controls.Add(_btnAllaDisAll, 1, 0);
         mainButtonsGrid.Controls.Add(_btnAllaStartTrain, 2, 0);
         mainButtonsGrid.Controls.Add(_btnAllaStopTrain, 3, 0);
+        mainButtonsGrid.Controls.Add(_btnAllaQuickSaveF2, 4, 0);
         panel.Controls.Add(mainButtonsGrid, 0, 0);
 
-        // Hàng 2 (5 cột bằng nhau 20%): Tải Config Bank | Đặc biệt | Lưu (F2) | Shop | Check Lò
+        // Hàng 2 (5 cột bằng nhau 20%): Tải Config Bank | Đặc biệt | Shop | Check Lò | Lịch tự động
         var secondRowGrid = CreateEqualButtonRowGrid(columnCount: 5, rowHeight: 40);
 
         _btnAllaLoadConfig = MakeCoreAllaButton(
@@ -1116,15 +1248,15 @@ public sealed class MainForm : Form
             hoverColor: ThemeColors.PrimaryHover);
 
         _btnAllaSpecial = MakeCoreAllaButton("Đặc biệt", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
-        _btnAllaQuickSaveF2 = MakeCoreAllaButton("Lưu (F2)", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
         _btnAllaShop = MakeCoreAllaButton("Shop", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
         _btnAllaCheckLo = MakeCoreAllaButton("Check Lò", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
+        _btnAllaAutoSchedule = MakeCoreAllaButton("Lịch tự động", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
 
         secondRowGrid.Controls.Add(_btnAllaLoadConfig, 0, 0);
         secondRowGrid.Controls.Add(_btnAllaSpecial, 1, 0);
-        secondRowGrid.Controls.Add(_btnAllaQuickSaveF2, 2, 0);
-        secondRowGrid.Controls.Add(_btnAllaShop, 3, 0);
-        secondRowGrid.Controls.Add(_btnAllaCheckLo, 4, 0);
+        secondRowGrid.Controls.Add(_btnAllaShop, 2, 0);
+        secondRowGrid.Controls.Add(_btnAllaCheckLo, 3, 0);
+        secondRowGrid.Controls.Add(_btnAllaAutoSchedule, 4, 0);
         panel.Controls.Add(secondRowGrid, 0, 1);
 
         // Hàng 3 (5 cột bằng nhau 20% thẳng hàng cột với Hàng 2): Tất cả | Flow | Tiện ích | Setting Tự Động | Script Train
@@ -1254,6 +1386,7 @@ public sealed class MainForm : Form
             _numCustomW.Visible = isCustom;
             _lblCustomSizeX.Visible = isCustom;
             _numCustomH.Visible = isCustom;
+            LayoutAccordionSections();
         };
         _btnApplyWindowSize.Click += (_, _) => ApplySelectedWindowSize();
         _btnArrangeCascade.Click += (_, _) => ArrangeTargets(ArrangeMode.KeepSizeAndCascade);
@@ -1298,6 +1431,7 @@ public sealed class MainForm : Form
         _btnAllaQuickSaveF2.Click += async (_, _) => await ExecuteQuickSaveF2Async();
         _btnAllaShop.Click += async (_, _) => await ExecuteShopAutoTicketAsync();
         _btnAllaCheckLo.Click += (_, _) => OpenCheckLoDialog();
+        _btnAllaAutoSchedule.Click += (_, _) => OpenAutoScheduleSyncDialog();
 
         _btnBrowseConfigBank.Click += (_, _) => BrowseConfigBankFolder();
         _btnPickConfigFiles.Click += (_, _) => PickIndividualConfigFiles();
@@ -2537,6 +2671,7 @@ public sealed class MainForm : Form
             _groupButtonsFlow.ResumeLayout(true);
             _groupBarPanel.PerformLayout();
             _cardSection1?.PerformLayout();
+            LayoutAccordionSections();
         }
     }
 
@@ -4330,6 +4465,28 @@ public sealed class MainForm : Form
         dlg.ShowDialog(this);
     }
 
+    private void OpenAutoScheduleSyncDialog()
+    {
+        if (!EnsureControllingActive())
+            return;
+
+        var targets = GetControlledWindows();
+        if (targets.Count == 0)
+        {
+            SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để mở 'Lịch tự động'.", ThemeColors.Warning);
+            return;
+        }
+
+        _mirrorService.StopActiveSession(silent: true);
+
+        using var dlg = new AutoScheduleSyncForm(
+            targets,
+            () => (int)_numWindowDelayMs.Value,
+            (msg, col) => SetStatus(msg, col));
+
+        dlg.ShowDialog(this);
+    }
+
     private void ToggleAllaButtons(bool enabled)
     {
         _btnAllaLogAll.Enabled = enabled;
@@ -4346,6 +4503,7 @@ public sealed class MainForm : Form
         _btnAllaQuickSaveF2.Enabled = enabled;
         _btnAllaShop.Enabled = enabled;
         _btnAllaCheckLo.Enabled = enabled;
+        _btnAllaAutoSchedule.Enabled = enabled;
     }
 
     private async Task CheckUpdateSilentlyOnStartupAsync()

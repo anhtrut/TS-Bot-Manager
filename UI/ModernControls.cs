@@ -300,6 +300,8 @@ public sealed class SectionCard : Panel
 
     public Panel Body { get; }
 
+    public int HeaderHeight => _headerBar.Height;
+
     public bool IsCollapsed => _isCollapsed;
 
     public event EventHandler? CollapsedChanged;
@@ -358,7 +360,7 @@ public sealed class SectionCard : Panel
             AutoSize = !fillBody,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = ThemeColors.CardBackground,
-            Padding = new Padding(12, 10, 12, 10)
+            Padding = new Padding(10, 6, 10, 8)
         };
 
         Controls.Add(Body);
@@ -390,7 +392,8 @@ public sealed class SectionCard : Panel
 
                 Body.Visible = false;
                 MinimumSize = new Size(0, _headerBar.Height + 2);
-                Dock = DockStyle.Top;
+                if (Dock == DockStyle.Fill)
+                    Dock = DockStyle.Top;
                 Height = _headerBar.Height + 2;
             }
             else
@@ -399,7 +402,8 @@ public sealed class SectionCard : Panel
                 if (_hasSavedExpandedLayout)
                 {
                     MinimumSize = _savedExpandedMinSize;
-                    Dock = _savedExpandedDock;
+                    if (_savedExpandedDock == DockStyle.Fill)
+                        Dock = DockStyle.Fill;
                 }
             }
         }
