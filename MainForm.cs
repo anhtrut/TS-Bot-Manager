@@ -108,6 +108,11 @@ public sealed class MainForm : Form
     private Label _lblCustomSizeX = null!;
     private Button _btnApplyWindowSize = null!;
     private Button _btnArrangeCascade = null!;
+    private CheckBox _chkCascadeSpacing = null!;
+    private Label _lblCascadeStepX = null!;
+    private NumericUpDown _numCascadeStepX = null!;
+    private Label _lblCascadeStepY = null!;
+    private NumericUpDown _numCascadeStepY = null!;
 
     private NumericUpDown _numWindowDelayMs = null!;
     private NumericUpDown _numLogAllDelaySec = null!;
@@ -959,7 +964,25 @@ public sealed class MainForm : Form
         _lblCustomSizeX.Visible = false;
 
         _btnApplyWindowSize = MakeCompactControlButton("Áp dụng size", ThemeColors.Primary, Color.White, ThemeColors.PrimaryHover);
-        _btnArrangeCascade = MakeCompactControlButton("❐ Xếp chồng", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary, ThemeColors.SecondaryBtnHover, hasBorder: true);
+        _btnArrangeCascade = MakeCompactControlButton("Xếp chồng", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary, ThemeColors.SecondaryBtnHover, hasBorder: true);
+
+        _chkCascadeSpacing = new CheckBox
+        {
+            Text = "Giãn cách X, Y",
+            Checked = false,
+            AutoSize = true,
+            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
+            ForeColor = ThemeColors.TextPrimary,
+            Margin = new Padding(4, 5, 4, 0)
+        };
+        _lblCascadeStepX = MakeFieldLabel("X:");
+        _numCascadeStepX = CreateNumeric(0, 500, 30, 50);
+        _lblCascadeStepY = MakeFieldLabel("Y:");
+        _numCascadeStepY = CreateNumeric(0, 500, 32, 50);
+        _lblCascadeStepX.Visible = false;
+        _numCascadeStepX.Visible = false;
+        _lblCascadeStepY.Visible = false;
+        _numCascadeStepY.Visible = false;
 
         sizeRow.Controls.Add(MakeFieldLabel("Kích cỡ:"));
         sizeRow.Controls.Add(_cmbWindowSizePreset);
@@ -968,6 +991,11 @@ public sealed class MainForm : Form
         sizeRow.Controls.Add(_numCustomH);
         sizeRow.Controls.Add(_btnApplyWindowSize);
         sizeRow.Controls.Add(_btnArrangeCascade);
+        sizeRow.Controls.Add(_chkCascadeSpacing);
+        sizeRow.Controls.Add(_lblCascadeStepX);
+        sizeRow.Controls.Add(_numCascadeStepX);
+        sizeRow.Controls.Add(_lblCascadeStepY);
+        sizeRow.Controls.Add(_numCascadeStepY);
 
         var dividerWrap = MakeDivider();
 
@@ -1408,6 +1436,15 @@ public sealed class MainForm : Form
         };
         _btnApplyWindowSize.Click += (_, _) => ApplySelectedWindowSize();
         _btnArrangeCascade.Click += (_, _) => ArrangeTargets(ArrangeMode.KeepSizeAndCascade);
+        _chkCascadeSpacing.CheckedChanged += (_, _) =>
+        {
+            bool show = _chkCascadeSpacing.Checked;
+            _lblCascadeStepX.Visible = show;
+            _numCascadeStepX.Visible = show;
+            _lblCascadeStepY.Visible = show;
+            _numCascadeStepY.Visible = show;
+            LayoutAccordionSections();
+        };
 
         _btnScanProcesses.Click += (_, _) => RefreshProcessGrid();
         _btnSelectAll.Click += (_, _) => SetAllFilteredSelection(true);
@@ -1540,14 +1577,15 @@ public sealed class MainForm : Form
             _ => (1800, 800)
         };
 
+        (int stepX, int stepY) = GetCascadeStepOffsets();
         var workArea = Screen.FromControl(this).WorkingArea;
         var res = _windowController.ArrangeWindows(
             targets,
             ArrangeMode.RestoreDefault,
             0,
             0,
-            30,
-            32,
+            stepX,
+            stepY,
             w,
             h,
             workArea);
@@ -2805,6 +2843,11 @@ public sealed class MainForm : Form
         return targets;
     }
 
+    private (int StepX, int StepY) GetCascadeStepOffsets() =>
+        _chkCascadeSpacing.Checked
+            ? ((int)_numCascadeStepX.Value, (int)_numCascadeStepY.Value)
+            : (0, 0);
+
     private void ArrangeTargets(ArrangeMode mode)
     {
         if (!EnsureControllingActive())
@@ -2817,14 +2860,15 @@ public sealed class MainForm : Form
             return;
         }
 
+        (int stepX, int stepY) = GetCascadeStepOffsets();
         var workArea = Screen.FromControl(this).WorkingArea;
         var res = _windowController.ArrangeWindows(
             targets,
             mode,
             0,
             0,
-            30,
-            32,
+            stepX,
+            stepY,
             1800,
             800,
             workArea);
