@@ -4068,6 +4068,7 @@ public static class UiAutomationHelper
         uint pid,
         string windowTitle,
         HashSet<string> targetItemIds,
+        FurnaceScanOptions scanOptions,
         bool scanSubAccounts,
         IntPtr botManagerTopHwnd,
         Action<FurnaceCheckReportEntry>? onEntryFound,
@@ -4119,6 +4120,7 @@ public static class UiAutomationHelper
                         slotNumber,
                         tab.NormalizedName,
                         targetItemIds,
+                        scanOptions,
                         entries,
                         onEntryFound,
                         onProgressText,
@@ -4151,6 +4153,7 @@ public static class UiAutomationHelper
             accountSlot: 1,
             accountName: "Acc 1",
             targetItemIds,
+            scanOptions,
             entries,
             onEntryFound,
             onProgressText,
@@ -4166,6 +4169,7 @@ public static class UiAutomationHelper
         int accountSlot,
         string accountName,
         HashSet<string> targetItemIds,
+        FurnaceScanOptions scanOptions,
         List<FurnaceCheckReportEntry> allEntries,
         Action<FurnaceCheckReportEntry>? onEntryFound,
         Action<string>? onProgressText,
@@ -4182,7 +4186,7 @@ public static class UiAutomationHelper
         if (normTabOk)
         {
             await Task.Delay(95, ct);
-            var normalMatches = await Task.Run(() => ScanVisibleFurnaceItems(mainHwnd, "Lò thường", targetItemIds), ct);
+            var normalMatches = await Task.Run(() => ScanVisibleFurnaceItems(mainHwnd, "Lò thường", targetItemIds, scanOptions), ct);
             matchedItems.AddRange(normalMatches);
         }
 
@@ -4190,7 +4194,7 @@ public static class UiAutomationHelper
         if (goldTabOk)
         {
             await Task.Delay(95, ct);
-            var goldMatches = await Task.Run(() => ScanVisibleFurnaceItems(mainHwnd, "Lò hoàng kim", targetItemIds), ct);
+            var goldMatches = await Task.Run(() => ScanVisibleFurnaceItems(mainHwnd, "Lò hoàng kim", targetItemIds, scanOptions), ct);
             matchedItems.AddRange(goldMatches);
         }
 
@@ -4385,7 +4389,17 @@ public static class UiAutomationHelper
                     {
                         ct.ThrowIfCancellationRequested();
 
-                        var liveMatches = await Task.Run(() => ScanVisibleFurnaceItems(mainHwnd, tabName, new HashSet<string>(StringComparer.Ordinal) { item.ItemId }), ct);
+                        var buyLookupOptions = new FurnaceScanOptions(
+                            ScanSkillAndSealFurnace: true,
+                            ScanEquipmentFurnace: true,
+                            TargetEquipmentPriceDigits: string.Empty,
+                            BypassEquipmentPriceFilter: true);
+
+                        var liveMatches = await Task.Run(() => ScanVisibleFurnaceItems(
+                            mainHwnd,
+                            tabName,
+                            new HashSet<string>(StringComparer.Ordinal) { item.ItemId },
+                            buyLookupOptions), ct);
                         var liveItem = liveMatches.FirstOrDefault(x =>
                                            string.Equals(x.FurnaceSectionName, item.FurnaceSectionName, StringComparison.OrdinalIgnoreCase)
                                            && string.Equals(x.ItemId, item.ItemId, StringComparison.Ordinal))
@@ -4442,13 +4456,32 @@ public static class UiAutomationHelper
     /// Quét SIÊU TỐC tất cả item đang hiển thị trong 3 bảng Lò bằng UIA CacheRequest (1 lần đọc ControlType.Text/bảng),
     /// chỉ truy cập sâu vào các dòng thực sự khớp targetItemIds.
     /// </summary>
+    private static string NormalizePriceDigitsOnly(string? priceText)
+    {
+        if (string.IsNullOrWhiteSpace(priceText))
+            return string.Empty;
+
+        var sb = new System.Text.StringBuilder(priceText.Length);
+        foreach (char c in priceText)
+        {
+            if (char.IsDigit(c))
+                sb.Append(c);
+        }
+        return sb.ToString();
+    }
+
     private static List<FurnaceItemMatch> ScanVisibleFurnaceItems(
         IntPtr mainHwnd,
         string furnaceTabName,
-        HashSet<string> targetItemIds)
+        HashSet<string> targetItemIds,
+        FurnaceScanOptions? options = null)
     {
+        options ??= new FurnaceScanOptions();
         var results = new List<FurnaceItemMatch>();
-        if (!User32.IsWindow(mainHwnd) || targetItemIds.Count == 0)
+        if (!User32.IsWindow(mainHwnd) || !options.HasAnySelected)
+            return results;
+
+        if (!options.ScanEquipmentFurnace && !options.BypassEquipmentPriceFilter && targetItemIds.Count == 0)
             return results;
 
         try
@@ -4506,12 +4539,27 @@ public static class UiAutomationHelper
             textCache.Add(AutomationElement.IsOffscreenProperty);
             textCache.TreeScope = TreeScope.Element;
 
+            string targetPriceDigits = string.IsNullOrWhiteSpace(options.TargetEquipmentPriceDigits)
+                ? "1340"
+                : options.TargetEquipmentPriceDigits;
+
             for (int gIdx = 0; gIdx < furnaceGrids.Count; gIdx++)
             {
                 var (grid, rawSection, _) = furnaceGrids[gIdx];
                 string sectionName = !string.IsNullOrWhiteSpace(rawSection)
                     ? rawSection
                     : (gIdx < defaultSections.Length ? defaultSections[gIdx] : $"Lò #{gIdx + 1}");
+
+                bool isEquipSection = sectionName.Contains("trang bị", StringComparison.OrdinalIgnoreCase)
+                    || (string.IsNullOrWhiteSpace(rawSection) && gIdx == 1);
+
+                // Bỏ qua ngay nếu loại lò này không được người dùng chọn quét
+                if (isEquipSection && !options.ScanEquipmentFurnace)
+                    continue;
+                if (!isEquipSection && !options.ScanSkillAndSealFurnace)
+                    continue;
+                if (!isEquipSection && targetItemIds.Count == 0)
+                    continue;
 
                 try
                 {
@@ -4525,45 +4573,113 @@ public static class UiAutomationHelper
                     bool matchedViaFastText = false;
                     var seenRowKeys = new HashSet<string>(StringComparer.Ordinal);
 
-                    foreach (AutomationElement tEl in textEls)
+                    if (isEquipSection && !options.BypassEquipmentPriceFilter)
                     {
-                        try
+                        // Chế độ Lò Trang bị: chỉ lọc các món trang bị có đúng giá 1.340 (1340) rồi lấy [ID] Tên trên cùng dòng!
+                        var cachedTexts = new List<(AutomationElement El, string Text, Rect Bounds)>();
+                        foreach (AutomationElement tEl in textEls)
                         {
-                            if (tEl.Cached.IsOffscreen)
+                            try
+                            {
+                                if (tEl.Cached.IsOffscreen)
+                                    continue;
+
+                                string txt = (tEl.Cached.Name ?? string.Empty).Trim();
+                                if (string.IsNullOrEmpty(txt))
+                                    continue;
+
+                                Rect tr = tEl.Cached.BoundingRectangle;
+                                if (tr.IsEmpty)
+                                    continue;
+
+                                cachedTexts.Add((tEl, txt, tr));
+                            }
+                            catch { }
+                        }
+
+                        var priceHits = cachedTexts
+                            .Where(t => PriceTextRegex.IsMatch(t.Text) && string.Equals(NormalizePriceDigitsOnly(t.Text), targetPriceDigits, StringComparison.Ordinal))
+                            .ToList();
+
+                        foreach (var priceHit in priceHits)
+                        {
+                            double priceMidY = priceHit.Bounds.Top + priceHit.Bounds.Height / 2.0;
+
+                            // Tìm [ID] Tên nằm cùng hàng (trái hoặc cùng DataItem) với ô Giá = 1.340
+                            var nameMatches = cachedTexts
+                                .Where(t => t.El != priceHit.El
+                                    && Math.Abs((t.Bounds.Top + t.Bounds.Height / 2.0) - priceMidY) <= 14
+                                    && FurnaceBracketIdRegex.IsMatch(t.Text))
+                                .OrderBy(t => Math.Abs((t.Bounds.Top + t.Bounds.Height / 2.0) - priceMidY))
+                                .ToList();
+
+                            if (nameMatches.Count == 0)
                                 continue;
 
-                            string txt = (tEl.Cached.Name ?? string.Empty).Trim();
-                            if (txt.Length < 5 || txt[0] != '[')
-                            {
-                                if (!txt.Contains('['))
-                                    continue;
-                            }
-
-                            var m = FurnaceBracketIdRegex.Match(txt);
+                            var nameHit = nameMatches[0];
+                            var m = FurnaceBracketIdRegex.Match(nameHit.Text);
                             if (!m.Success)
                                 continue;
 
                             string itemId = m.Groups[1].Value;
-                            if (!targetItemIds.Contains(itemId))
-                                continue;
-
-                            Rect tr = tEl.Cached.BoundingRectangle;
-                            string dedupKey = $"{itemId}@{(int)Math.Round(tr.Top / 4.0)}";
+                            string dedupKey = $"{itemId}@{(int)Math.Round(nameHit.Bounds.Top / 4.0)}";
                             if (!seenRowKeys.Add(dedupKey))
                                 continue;
 
-                            AutomationElement rowEl = FindAncestorRowElement(tEl) ?? tEl;
+                            AutomationElement rowEl = FindAncestorRowElement(nameHit.El) ?? nameHit.El;
                             results.Add(new FurnaceItemMatch(
                                 furnaceTabName,
                                 sectionName,
                                 itemId,
-                                txt,
-                                string.Empty,
+                                nameHit.Text,
+                                priceHit.Text,
                                 rowEl,
-                                tEl));
+                                nameHit.El));
                             matchedViaFastText = true;
                         }
-                        catch { }
+                    }
+                    else
+                    {
+                        foreach (AutomationElement tEl in textEls)
+                        {
+                            try
+                            {
+                                if (tEl.Cached.IsOffscreen)
+                                    continue;
+
+                                string txt = (tEl.Cached.Name ?? string.Empty).Trim();
+                                if (txt.Length < 5 || txt[0] != '[')
+                                {
+                                    if (!txt.Contains('['))
+                                        continue;
+                                }
+
+                                var m = FurnaceBracketIdRegex.Match(txt);
+                                if (!m.Success)
+                                    continue;
+
+                                string itemId = m.Groups[1].Value;
+                                if (!targetItemIds.Contains(itemId))
+                                    continue;
+
+                                Rect tr = tEl.Cached.BoundingRectangle;
+                                string dedupKey = $"{itemId}@{(int)Math.Round(tr.Top / 4.0)}";
+                                if (!seenRowKeys.Add(dedupKey))
+                                    continue;
+
+                                AutomationElement rowEl = FindAncestorRowElement(tEl) ?? tEl;
+                                results.Add(new FurnaceItemMatch(
+                                    furnaceTabName,
+                                    sectionName,
+                                    itemId,
+                                    txt,
+                                    string.Empty,
+                                    rowEl,
+                                    tEl));
+                                matchedViaFastText = true;
+                            }
+                            catch { }
+                        }
                     }
 
                     // Dự phòng nếu bảng không expose TextBlock con (chỉ có DataItem/ValuePattern)
@@ -4580,8 +4696,19 @@ public static class UiAutomationHelper
                                 if (row.Current.IsOffscreen)
                                     continue;
                                 var parsed = ParseFurnaceRow(row);
-                                if (parsed is null || !targetItemIds.Contains(parsed.Value.ItemId))
+                                if (parsed is null)
                                     continue;
+
+                                if (isEquipSection && !options.BypassEquipmentPriceFilter)
+                                {
+                                    if (!string.Equals(NormalizePriceDigitsOnly(parsed.Value.PriceText), targetPriceDigits, StringComparison.Ordinal))
+                                        continue;
+                                }
+                                else if (!targetItemIds.Contains(parsed.Value.ItemId))
+                                {
+                                    continue;
+                                }
+
                                 results.Add(new FurnaceItemMatch(
                                     furnaceTabName,
                                     sectionName,

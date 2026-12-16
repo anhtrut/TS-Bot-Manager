@@ -105,6 +105,18 @@ public sealed record FurnaceCheckReportEntry(
 }
 
 /// <summary>
+/// Tùy chọn loại lò cần quét trong Check Lò.
+/// </summary>
+public sealed record FurnaceScanOptions(
+    bool ScanSkillAndSealFurnace = true,
+    bool ScanEquipmentFurnace = false,
+    string TargetEquipmentPriceDigits = "1340",
+    bool BypassEquipmentPriceFilter = false)
+{
+    public bool HasAnySelected => ScanSkillAndSealFurnace || ScanEquipmentFurnace;
+}
+
+/// <summary>
 /// Kết quả tổng hợp sau khi chạy Check Lò trên một tiến trình Alla AI.
 /// </summary>
 public sealed record FurnaceWindowCheckResult(

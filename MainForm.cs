@@ -610,10 +610,23 @@ public sealed class MainForm : Form
             Dock = DockStyle.Bottom,
             Height = 30,
             BackColor = Color.White,
-            Padding = new Padding(14, 0, 14, 0)
+            Padding = new Padding(0)
         };
 
         var topLine = new Panel { Dock = DockStyle.Top, Height = 1, BackColor = ThemeColors.Border };
+
+        var row = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Color.White,
+            Padding = new Padding(14, 0, 14, 0),
+            Margin = new Padding(0)
+        };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        row.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
         _lblStatus = new Label
         {
@@ -621,23 +634,28 @@ public sealed class MainForm : Form
             Text = "Trạng thái: Sẵn sàng",
             ForeColor = ThemeColors.Primary,
             Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-            TextAlign = ContentAlignment.MiddleLeft
+            TextAlign = ContentAlignment.MiddleLeft,
+            AutoEllipsis = true,
+            Margin = new Padding(0)
         };
 
         _lblScheduleCountdown = new Label
         {
-            Dock = DockStyle.Right,
+            Dock = DockStyle.Fill,
             AutoSize = true,
-            MaximumSize = new Size(320, 30),
+            MaximumSize = new Size(320, 0),
             Padding = new Padding(8, 0, 0, 0),
+            Margin = new Padding(0),
             Text = "Lịch hẹn: Không có",
             ForeColor = ThemeColors.TextSecondary,
-            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
             TextAlign = ContentAlignment.MiddleRight
         };
 
-        bar.Controls.Add(_lblStatus);
-        bar.Controls.Add(_lblScheduleCountdown);
+        row.Controls.Add(_lblStatus, 0, 0);
+        row.Controls.Add(_lblScheduleCountdown, 1, 0);
+
+        bar.Controls.Add(row);
         bar.Controls.Add(topLine);
         return bar;
     }

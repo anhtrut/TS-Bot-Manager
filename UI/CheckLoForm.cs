@@ -84,6 +84,8 @@ public sealed class CheckLoForm : Form
     private TextBox _txtItemIds = null!;
     private Button _btnSaveIds = null!;
     private Label _lblIdCount = null!;
+    private CheckBox _chkScanSkillAndSeal = null!;
+    private CheckBox _chkScanEquipment = null!;
     private CheckBox _chkScanSubAccounts = null!;
 
     private ModernDataGridView _gridResults = null!;
@@ -173,7 +175,7 @@ public sealed class CheckLoForm : Form
             Dock = DockStyle.Top,
             AutoSize = true,
             ColumnCount = 1,
-            RowCount = 3
+            RowCount = 4
         };
         cfgLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
@@ -302,9 +304,56 @@ public sealed class CheckLoForm : Form
         metaRow.Controls.Add(_lblIdCount);
         metaRow.Controls.Add(_chkScanSubAccounts);
 
+        // Hàng 4: Chọn loại lò cần Check ("Lò Bí cấp - Kim tỏa" mặc định bật | "Lò Trang bị" giá 1.340)
+        var furnaceTypeRow = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = true,
+            Padding = new Padding(0, 2, 0, 0),
+            Margin = new Padding(0)
+        };
+
+        var lblFurnaceMode = new Label
+        {
+            Text = "Loại lò quét:",
+            AutoSize = true,
+            ForeColor = ThemeColors.TextSecondary,
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            Margin = new Padding(0, 4, 8, 0)
+        };
+
+        _chkScanSkillAndSeal = new CheckBox
+        {
+            Text = "Lò Bí cấp - Kim tỏa",
+            Checked = true,
+            AutoSize = true,
+            ForeColor = ThemeColors.PrimaryDark,
+            Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
+            Margin = new Padding(0, 2, 14, 0)
+        };
+        _chkScanSkillAndSeal.CheckedChanged += (_, _) => ResetToCheckMode();
+
+        _chkScanEquipment = new CheckBox
+        {
+            Text = "Lò Trang bị (giá 1.340)",
+            Checked = false,
+            AutoSize = true,
+            ForeColor = ThemeColors.PrimaryDark,
+            Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
+            Margin = new Padding(0, 2, 0, 0)
+        };
+        _chkScanEquipment.CheckedChanged += (_, _) => ResetToCheckMode();
+
+        furnaceTypeRow.Controls.Add(lblFurnaceMode);
+        furnaceTypeRow.Controls.Add(_chkScanSkillAndSeal);
+        furnaceTypeRow.Controls.Add(_chkScanEquipment);
+
         cfgLayout.Controls.Add(fileRow, 0, 0);
         cfgLayout.Controls.Add(idsRow, 0, 1);
         cfgLayout.Controls.Add(metaRow, 0, 2);
+        cfgLayout.Controls.Add(furnaceTypeRow, 0, 3);
         cfgCard.Body.Controls.Add(cfgLayout);
         topWrapper.Controls.Add(cfgCard);
 
@@ -756,9 +805,36 @@ public sealed class CheckLoForm : Form
     /// </summary>
     private async Task RunCheckScanAsync()
     {
-        var idSet = PrepareItemIdSet();
-        if (idSet is null)
+        if (!_chkScanSkillAndSeal.Checked && !_chkScanEquipment.Checked)
+        {
+            MessageBox.Show(
+                this,
+                "Hãy chọn ít nhất 1 loại lò cần quét ('Lò Bí cấp - Kim tỏa' hoặc 'Lò Trang bị').",
+                "Chưa chọn loại lò",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
             return;
+        }
+
+        HashSet<string> idSet;
+        if (_chkScanSkillAndSeal.Checked)
+        {
+            var parsed = PrepareItemIdSet();
+            if (parsed is null)
+                return;
+            idSet = parsed;
+        }
+        else
+        {
+            // Chỉ quét Lò Trang bị (giá 1.340) -> không bắt buộc danh sách ID trong file .ini
+            idSet = new HashSet<string>(StringComparer.Ordinal);
+        }
+
+        var scanOptions = new FurnaceScanOptions(
+            ScanSkillAndSealFurnace: _chkScanSkillAndSeal.Checked,
+            ScanEquipmentFurnace: _chkScanEquipment.Checked,
+            TargetEquipmentPriceDigits: "1340",
+            BypassEquipmentPriceFilter: false);
 
         _btnCheckOrBuyNow.StopShimmer();
         ClearResultsGrid();
@@ -779,7 +855,7 @@ public sealed class CheckLoForm : Form
         bool completedNormally = false;
         var swTotal = Stopwatch.StartNew();
 
-        DebugLogger.Info($"=== Bắt đầu Check Lò siêu tốc trên {_targets.Count} tiến trình ({idSet.Count} ID, SubAccounts={scanSubs}) ===");
+        DebugLogger.Info($"=== Bắt đầu Check Lò siêu tốc trên {_targets.Count} tiến trình ({idSet.Count} ID, BiCapKimToa={scanOptions.ScanSkillAndSealFurnace}, TrangBi1340={scanOptions.ScanEquipmentFurnace}, SubAccounts={scanSubs}) ===");
 
         try
         {
@@ -801,6 +877,7 @@ public sealed class CheckLoForm : Form
                     target.ProcessId,
                     procDisplay,
                     idSet,
+                    scanOptions,
                     scanSubs,
                     anchorHwnd,
                     onEntryFound: entry => RecordCheckResultThreadSafe(entry),
@@ -1325,6 +1402,8 @@ public sealed class CheckLoForm : Form
         _btnSaveAsIni.Enabled = !executing;
         _btnSaveIds.Enabled = !executing;
         _txtItemIds.ReadOnly = executing;
+        _chkScanSkillAndSeal.Enabled = !executing;
+        _chkScanEquipment.Enabled = !executing;
         _chkScanSubAccounts.Enabled = !executing;
         _gridResults.Columns["ColSelect"].ReadOnly = executing;
         bool hasSelectable = !executing && _buyableEntries.Count > 0;
