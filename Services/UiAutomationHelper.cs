@@ -716,31 +716,77 @@ public static class UiAutomationHelper
     }
 
     /// <summary>
-    /// Mở menu "Flow" trên một tiến trình Alla AI và kích hoạt đúng mục Flow theo tên.
+    /// Mở menu bất kỳ (như "Tất cả" hoặc "Flow") trên một tiến trình Alla AI và kích hoạt đúng mục theo tên.
     /// </summary>
-    public static async Task<(bool Ok, string MethodUsed, string? Error)> ExecuteFlowMenuItemAsync(
+    public static async Task<(bool Ok, string MethodUsed, string? Error)> ExecuteButtonMenuItemAsync(
         IntPtr targetHwnd,
         uint targetPid,
-        string flowItemText,
+        string menuButtonText,
+        string menuItemText,
         CancellationToken ct)
     {
-        var (items, openErr) = await OpenButtonMenuAndScanItemsAsync(targetHwnd, targetPid, "Flow", bringToFrontFirst: false, ct);
+        var (items, openErr) = await OpenButtonMenuAndScanItemsAsync(targetHwnd, targetPid, menuButtonText, bringToFrontFirst: false, ct);
         if (items.Count == 0)
-            return (false, "Flow", openErr ?? "Không mở được menu 'Flow'.");
+            return (false, menuButtonText, openErr ?? $"Không mở được menu '{menuButtonText}'.");
 
-        string targetNorm = ProcessWindowScanner.NormalizeControlText(flowItemText);
+        string targetNorm = ProcessWindowScanner.NormalizeControlText(menuItemText);
         var match = items.FirstOrDefault(x => string.Equals(x.NormalizedName, targetNorm, StringComparison.OrdinalIgnoreCase))
                  ?? items.FirstOrDefault(x => x.NormalizedName.Contains(targetNorm, StringComparison.OrdinalIgnoreCase)
                                            || targetNorm.Contains(x.NormalizedName, StringComparison.OrdinalIgnoreCase));
 
         if (match is null)
         {
+            await DismissOpenMenuPopupAsync(targetHwnd, targetPid, items, ct);
             string sample = string.Join(", ", items.Take(8).Select(x => $"'{x.NormalizedName}'"));
-            return (false, "Flow", $"Không tìm thấy mục '{flowItemText}' trong menu Flow (thấy: {sample}).");
+            return (false, menuButtonText, $"Không tìm thấy mục '{menuItemText}' trong menu '{menuButtonText}' (thấy: {sample}).");
         }
 
         return await ActivateMenuItemAsync(match, ct, targetPid);
     }
+
+    /// <summary>
+    /// Đóng menu popup đang mở trên tiến trình mẫu sau khi quét danh sách mục cho cửa sổ giả lập.
+    /// </summary>
+    public static async Task DismissOpenMenuPopupAsync(
+        IntPtr mainHwnd,
+        uint pid,
+        IReadOnlyList<UiaMenuItemMatch>? scannedItems,
+        CancellationToken ct)
+    {
+        try
+        {
+            if (scannedItems is not null)
+            {
+                foreach (IntPtr popup in scannedItems.Select(i => i.PopupHwnd).Distinct())
+                {
+                    if (popup != IntPtr.Zero && popup != mainHwnd && User32.IsWindow(popup))
+                    {
+                        User32.PostMessage(popup, User32.WM_KEYDOWN, (IntPtr)(int)Keys.Escape, User32.MakeKeyLParam(Keys.Escape, false));
+                        User32.PostMessage(popup, User32.WM_KEYUP, (IntPtr)(int)Keys.Escape, User32.MakeKeyLParam(Keys.Escape, true));
+                    }
+                }
+            }
+
+            if (User32.IsWindow(mainHwnd))
+            {
+                User32.PostMessage(mainHwnd, User32.WM_KEYDOWN, (IntPtr)(int)Keys.Escape, User32.MakeKeyLParam(Keys.Escape, false));
+                User32.PostMessage(mainHwnd, User32.WM_KEYUP, (IntPtr)(int)Keys.Escape, User32.MakeKeyLParam(Keys.Escape, true));
+            }
+
+            await Task.Delay(70, ct);
+        }
+        catch { }
+    }
+
+    /// <summary>
+    /// Mở menu "Flow" trên một tiến trình Alla AI và kích hoạt đúng mục Flow theo tên.
+    /// </summary>
+    public static Task<(bool Ok, string MethodUsed, string? Error)> ExecuteFlowMenuItemAsync(
+        IntPtr targetHwnd,
+        uint targetPid,
+        string flowItemText,
+        CancellationToken ct) =>
+        ExecuteButtonMenuItemAsync(targetHwnd, targetPid, "Flow", flowItemText, ct);
 
     private static async Task<List<UiaMenuItemMatch>> WaitForMenuItemsAsync(uint pid, IntPtr mainHwnd, int timeoutMs, CancellationToken ct)
     {
@@ -1154,7 +1200,7 @@ public static class UiAutomationHelper
     #endregion
 
     /// <summary>
-    /// Mở cửa sổ/panel "[ Setting Tự Động ]" trên tiến trình Alla AI (tự mở "Menu & Party" nếu đang thu gọn).
+    /// Mở cửa sổ/panel "[ Cài đặt ]" (hoặc bản cũ "[ Setting Tự Động ]") trên tiến trình Alla AI (tự mở "Menu & Party" nếu đang thu gọn).
     /// Tự động nhận diện cả 2 trường hợp: Window riêng thuộc cùng PID hoặc overlay nằm bên trong MainWindow.
     /// </summary>
     public static async Task<(IntPtr SettingHwnd, bool IsSeparateWindow, string? Error)> OpenSettingAutoWindowAsync(
@@ -1171,15 +1217,19 @@ public static class UiAutomationHelper
             await Task.Delay(110, ct);
         }
 
-        // 1. Kiểm tra xem cửa sổ Setting Tự Động đã mở sẵn chưa
+        // 1. Kiểm tra xem cửa sổ Cài đặt đã mở sẵn chưa
         var existing = await Task.Run(() => FindExistingSettingUi(pid, mainHwnd), ct);
         if (existing.SettingHwnd != IntPtr.Zero)
             return (existing.SettingHwnd, existing.IsSeparateWindow, null);
 
         var beforeHwnds = FindVisibleTopLevelWindowsByPid(pid).ToHashSet();
 
-        // 2. Tìm nút "[ Setting Tự Động ]" (NormalizeControlText đã bỏ dấu [ ] -> "Setting Tự Động")
-        var btn = await Task.Run(() => FindBestButton(mainHwnd, "Setting Tự Động", out _), ct);
+        static UiaButtonMatch? FindSettingsButton(IntPtr hwnd) =>
+            FindBestButton(hwnd, "Cài đặt", out _)
+            ?? FindBestButton(hwnd, "Setting Tự Động", out _);
+
+        // 2. Tìm nút "[ Cài đặt ]" (NormalizeControlText bỏ dấu [ ] -> "Cài đặt"; dự phòng bản cũ "Setting Tự Động")
+        var btn = await Task.Run(() => FindSettingsButton(mainHwnd), ct);
 
         // Nếu đang thu gọn thanh bên trái -> tự bấm "Menu & Party" giống cơ chế nút Tải
         if (btn is null)
@@ -1187,39 +1237,39 @@ public static class UiAutomationHelper
             var menuPartyBtn = await Task.Run(() => FindBestButton(mainHwnd, "Menu & Party", out _), ct);
             if (menuPartyBtn is not null)
             {
-                DebugLogger.Info($"PID={pid}: Không thấy nút 'Setting Tự Động' (chế độ thu gọn) -> tự bấm '{menuPartyBtn.DisplayName}'...");
+                DebugLogger.Info($"PID={pid}: Không thấy nút 'Cài đặt' (chế độ thu gọn) -> tự bấm '{menuPartyBtn.DisplayName}'...");
                 var (mOk, _, _) = await ActivateButtonAsync(mainHwnd, menuPartyBtn, ControlClickMethod.UiAutomationInvoke, false, ct);
                 if (!mOk)
                     await ActivateButtonAsync(mainHwnd, menuPartyBtn, ControlClickMethod.MouseMessages, false, ct);
 
                 await Task.Delay(420, ct);
-                btn = await Task.Run(() => FindBestButton(mainHwnd, "Setting Tự Động", out _), ct);
+                btn = await Task.Run(() => FindSettingsButton(mainHwnd), ct);
             }
             else
             {
                 var (tabOk, tabMethod, _) = await SelectTabOrClickAsync(mainHwnd, "Menu & Party", ct);
                 if (tabOk)
                 {
-                    DebugLogger.Info($"PID={pid}: Đã mở rộng 'Menu & Party' qua {tabMethod}, chờ hiện nút 'Setting Tự Động'...");
+                    DebugLogger.Info($"PID={pid}: Đã mở rộng 'Menu & Party' qua {tabMethod}, chờ hiện nút 'Cài đặt'...");
                     await Task.Delay(420, ct);
-                    btn = await Task.Run(() => FindBestButton(mainHwnd, "Setting Tự Động", out _), ct);
+                    btn = await Task.Run(() => FindSettingsButton(mainHwnd), ct);
                 }
             }
         }
 
         if (btn is null)
-            return (IntPtr.Zero, false, "Không tìm thấy nút '[ Setting Tự Động ]' trên cửa sổ Alla AI.");
+            return (IntPtr.Zero, false, "Không tìm thấy nút '[ Cài đặt ]' trên cửa sổ Alla AI.");
 
-        // 3. Bấm nút "[ Setting Tự Động ]" (async fire-and-forget đề phòng ShowDialog modal)
+        // 3. Bấm nút "[ Cài đặt ]" (async fire-and-forget đề phòng ShowDialog modal)
         var (ok, _, err) = await ActivateButtonAsync(mainHwnd, btn, ControlClickMethod.UiAutomationInvoke, fireAndForgetForModalDialog: true, ct);
         if (!ok)
         {
             (ok, _, err) = await ActivateButtonAsync(mainHwnd, btn, ControlClickMethod.MouseMessages, fireAndForgetForModalDialog: true, ct);
             if (!ok)
-                return (IntPtr.Zero, false, err ?? "Không thể bấm nút '[ Setting Tự Động ]'.");
+                return (IntPtr.Zero, false, err ?? "Không thể bấm nút '[ Cài đặt ]'.");
         }
 
-        // 4. Chờ cửa sổ mới hoặc panel Setting Tự Động hiện ra
+        // 4. Chờ cửa sổ mới hoặc panel Cài đặt hiện ra
         var sw = System.Diagnostics.Stopwatch.StartNew();
         while (sw.ElapsedMilliseconds < 2500)
         {
@@ -1244,7 +1294,7 @@ public static class UiAutomationHelper
             await Task.Delay(120, ct);
         }
 
-        return (IntPtr.Zero, false, "Đã bấm '[ Setting Tự Động ]' nhưng không phát hiện thấy cửa sổ Setting Tự Động.");
+        return (IntPtr.Zero, false, "Đã bấm '[ Cài đặt ]' nhưng không phát hiện thấy cửa sổ Cài đặt.");
     }
 
     private static (IntPtr SettingHwnd, bool IsSeparateWindow) FindExistingSettingUi(uint pid, IntPtr mainHwnd)
@@ -1258,7 +1308,9 @@ public static class UiAutomationHelper
                 continue;
 
             string title = ProcessWindowScanner.NormalizeControlText(User32.ReadWindowText(h));
-            if (title.Contains("Setting Tự Động", StringComparison.OrdinalIgnoreCase)
+            if (title.Contains("Cài đặt", StringComparison.OrdinalIgnoreCase)
+                || title.Contains("Cai dat", StringComparison.OrdinalIgnoreCase)
+                || title.Contains("Setting Tự Động", StringComparison.OrdinalIgnoreCase)
                 || title.Contains("Setting tu dong", StringComparison.OrdinalIgnoreCase))
             {
                 return (h, true);
@@ -1755,6 +1807,7 @@ public static class UiAutomationHelper
     private static readonly string[] NonTeamTopTabNames =
     [
         "Script Train và Quest",
+        "Premium",
         "Đặc biệt",
         "Event"
     ];
@@ -2653,47 +2706,12 @@ public static class UiAutomationHelper
     {
         bool currentOn = TryReadToggleState(liveBox.Element) == ToggleState.On;
         bool expectedOn = spec.TargetState is SettingCheckState.CheckedNormal or SettingCheckState.CheckedShift;
-        bool isShift = spec.TargetState is SettingCheckState.CheckedShift or SettingCheckState.UncheckedShift;
 
-        if (!isShift)
-        {
-            // Click thường (xanh dương / trống): chỉ bấm nếu trạng thái hiện tại khác tiêu chuẩn
-            if (currentOn == expectedOn)
-                return false;
-
-            await ToggleCheckBoxBackgroundAsync(settingHwnd, liveBox.Element, expectedOn, ct);
-            return true;
-        }
-
-        // Shift + Click (tick đỏ / viền đỏ): bắt buộc gửi Shift+Click ngầm để áp dụng cho cả đội hình!
-        // Nếu trạng thái hiện tại ĐÃ trùng với expectedOn, cần đảo tạm bằng Click thường trước
-        // để cú Shift+Click kế tiếp chuyển nó sang đúng expectedOn kèm kích hoạt đồng bộ cả đội!
+        // Đồng bộ trực tiếp bằng UIA Toggle / PostMessage chạy ngầm (không dùng Shift+Click đỏ nữa)
         if (currentOn == expectedOn)
-        {
-            await ToggleCheckBoxBackgroundAsync(settingHwnd, liveBox.Element, !expectedOn, ct);
-            await Task.Delay(50, ct);
-        }
+            return false;
 
-        var mirrorAction = new SettingMirrorAction(
-            "CheckBox",
-            spec.DisplayName,
-            spec.NormalizedName,
-            spec.AutomationId,
-            spec.OrdinalIndex,
-            IsShiftClick: true,
-            DesiredToggleState: expectedOn ? ToggleState.On : ToggleState.Off);
-
-        await Task.Run(() => ExecuteBackgroundShiftClick(settingHwnd, liveBox.Element, mirrorAction), ct);
-        await Task.Delay(50, ct);
-
-        // Nếu sau Shift+Click ngầm mà trạng thái vẫn chưa khớp expectedOn (vd: handler Shift+Click của Alla AI chỉ giữ nguyên ô hiện tại)
-        // thì đảm bảo trạng thái cuối cùng luôn đúng expectedOn!
-        bool afterOn = TryReadToggleState(liveBox.Element) == ToggleState.On;
-        if (afterOn != expectedOn)
-        {
-            await ToggleCheckBoxBackgroundAsync(settingHwnd, liveBox.Element, expectedOn, ct);
-        }
-
+        await ToggleCheckBoxBackgroundAsync(settingHwnd, liveBox.Element, expectedOn, ct);
         return true;
     }
 
@@ -5431,15 +5449,16 @@ public static class UiAutomationHelper
             }
         }
 
-        // 4. TẦNG 2: Cửa sổ bị che kín 100% (vd đang xem YouTube toàn màn hình)
+        // 4. TẦNG 2: Cửa sổ bị che kín 100%
         // -> Bật lớp trong suốt vô hình Alpha=1/255 (99.6% trong suốt, KHÔNG NHÁY, KHÔNG CƯỚP FOCUS) trong ~60ms để mở cổng WPF ReportInput!
         long origExStyle = User32.GetWindowLongPtr(mainHwnd, User32.GWL_EXSTYLE).ToInt64();
         bool originallyLayered = (origExStyle & User32.WS_EX_LAYERED) != 0;
 
         try
         {
-            if (!originallyLayered)
-                User32.SetWindowLongPtr(mainHwnd, User32.GWL_EXSTYLE, (IntPtr)(origExStyle | User32.WS_EX_LAYERED));
+            long hitTestStyle = (origExStyle | User32.WS_EX_LAYERED | User32.WS_EX_NOACTIVATE) & ~User32.WS_EX_TRANSPARENT;
+            if (hitTestStyle != origExStyle)
+                User32.SetWindowLongPtr(mainHwnd, User32.GWL_EXSTYLE, (IntPtr)hitTestStyle);
 
             // Alpha = 1/255: hoàn toàn vô hình trước mắt người dùng nhưng WindowFromPoint vẫn nhận diện đúng mainHwnd!
             User32.SetLayeredWindowAttributes(mainHwnd, 0, 1, User32.LWA_ALPHA);
@@ -5462,7 +5481,7 @@ public static class UiAutomationHelper
             if (hasOrigCursor)
                 User32.SetCursorPos(origCursor.X, origCursor.Y);
 
-            // QUAN TRỌNG: Gỡ TopMost và hạ xuống đáy TRƯỚC KHI khôi phục độ đục Alpha=255 để không bao giờ lộ đè lên ứng dụng khác!
+            // QUAN TRỌNG: Gỡ TopMost và hạ xuống đáy TRƯỚC KHI khôi phục style/alpha để không bao giờ lộ đè lên ứng dụng khác!
             User32.SetWindowPos(
                 mainHwnd,
                 User32.HWND_NOTOPMOST,
@@ -5477,7 +5496,14 @@ public static class UiAutomationHelper
             // Khôi phục lại giao diện gốc của Alla AI khi đã nằm an toàn bên dưới
             User32.SetLayeredWindowAttributes(mainHwnd, 0, 255, User32.LWA_ALPHA);
             if (!originallyLayered)
+            {
                 User32.SetWindowLongPtr(mainHwnd, User32.GWL_EXSTYLE, (IntPtr)origExStyle);
+                User32.SetWindowPos(
+                    mainHwnd,
+                    IntPtr.Zero,
+                    0, 0, 0, 0,
+                    User32.SWP_NOMOVE | User32.SWP_NOSIZE | User32.SWP_NOACTIVATE | User32.SWP_NOZORDER | User32.SWP_FRAMECHANGED);
+            }
 
             User32.RedrawWindow(
                 mainHwnd,

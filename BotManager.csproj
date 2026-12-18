@@ -13,8 +13,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>BotManager</AssemblyName>
     <RootNamespace>BotManager</RootNamespace>
-    <Version>1.0.17</Version>
-    <Description>Bot Manager v1.0.17</Description>
+    <Version>1.0.18</Version>
+    <Description>Bot Manager v1.0.18</Description>
   </PropertyGroup>
 
   <ItemGroup>

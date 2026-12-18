@@ -138,7 +138,41 @@ public sealed class MainForm : Form
     private Button _btnAllaShop = null!;
     private Button _btnAllaCheckLo = null!;
     private Button _btnAllaAutoSchedule = null!;
-    private ContextMenuStrip _flowContextMenu = null!;
+
+    private static readonly string[] DefaultFlowMenuItems =
+    [
+        "Cắn phù - dị giới",
+        "",
+        "Nhặt item CHB BLG",
+        "Vào event 2k",
+        "Vào 40NPC",
+        "Đánh 3 lượt boss đoàn",
+        "Đánh boss thế giới 5 lần",
+        "Bán đồ",
+        "Mua HP",
+        "Mua SP",
+        "Solo PBĐ 50 + 80",
+        "PBĐ tìm kho báu 1 lần",
+        "PBĐ tìm kho báu 2 lần liên tiếp",
+        "",
+        "Chạy PB đội 20 50 80 solo",
+        "Chạy PB đội 20 50 80 đội (chủ party)",
+        "",
+        "Hợp hết lông (tới cấp 5)",
+        "Đổi vé & nâng cấp ngựa",
+        "Mở - phân giải - vứt hộp 50",
+        "",
+        "Mở thành cự thú"
+    ];
+
+    private static readonly string[] DefaultAllMenuItems =
+    [
+        "Tất cả nhiệm vụ ngày",
+        "Tất cả vận tiêu",
+        "Tất cả mở rương",
+        "Tất cả bán đồ",
+        "Tất cả nhận quà"
+    ];
 
     // Khu vực 3: Tự động Thay Team theo lịch trình (Chế độ Luân phiên)
     private ComboBox _cmbRotHour = null!;
@@ -746,7 +780,7 @@ public sealed class MainForm : Form
         rotBar.Controls.Add(_btnRemoveRotSlot);
         rotBar.Controls.Add(_btnToggleRotation);
 
-        // Hàng 3: Tùy chọn Đặc biệt riêng cho từng mốc lịch (mặc định tắt lại sau khi thêm lịch)
+        // Hàng 3: Tùy chọn Premium riêng cho từng mốc lịch (mặc định tắt lại sau khi thêm lịch)
         var rotSpecialRow = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
@@ -758,7 +792,7 @@ public sealed class MainForm : Form
 
         _chkRotUseSpecial = new CheckBox
         {
-            Text = "Có bấm 'Đặc biệt' cho mốc này",
+            Text = "Có bấm 'Premium' cho mốc này",
             Checked = false,
             AutoSize = true,
             Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
@@ -825,7 +859,7 @@ public sealed class MainForm : Form
         _gridRotationSlots.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "ColRotSpecial",
-            HeaderText = "Đặc biệt",
+            HeaderText = "Premium",
             Width = 82,
             ReadOnly = true
         });
@@ -976,9 +1010,9 @@ public sealed class MainForm : Form
             Margin = new Padding(4, 5, 4, 0)
         };
         _lblCascadeStepX = MakeFieldLabel("X:");
-        _numCascadeStepX = CreateNumeric(0, 500, 30, 50);
+        _numCascadeStepX = CreateNumeric(0, 500, 45, 50);
         _lblCascadeStepY = MakeFieldLabel("Y:");
-        _numCascadeStepY = CreateNumeric(0, 500, 32, 50);
+        _numCascadeStepY = CreateNumeric(0, 500, 45, 50);
         _lblCascadeStepX.Visible = false;
         _numCascadeStepX.Visible = false;
         _lblCascadeStepY.Visible = false;
@@ -1283,7 +1317,7 @@ public sealed class MainForm : Form
         mainButtonsGrid.Controls.Add(_btnAllaQuickSaveF2, 4, 0);
         panel.Controls.Add(mainButtonsGrid, 0, 0);
 
-        // Hàng 2 (5 cột bằng nhau 20%): Tải Config Bank | Đặc biệt | Shop | Check Lò | Lịch tự động
+        // Hàng 2 (5 cột bằng nhau 20%): Tải Config Bank | Premium | Shop | Check Lò | Lịch tự động
         var secondRowGrid = CreateEqualButtonRowGrid(columnCount: 5, rowHeight: 40);
 
         _btnAllaLoadConfig = MakeCoreAllaButton(
@@ -1293,7 +1327,7 @@ public sealed class MainForm : Form
             borderColor: ThemeColors.Primary,
             hoverColor: ThemeColors.PrimaryHover);
 
-        _btnAllaSpecial = MakeCoreAllaButton("Đặc biệt", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
+        _btnAllaSpecial = MakeCoreAllaButton("Premium", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
         _btnAllaShop = MakeCoreAllaButton("Shop", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
         _btnAllaCheckLo = MakeCoreAllaButton("Check Lò", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
         _btnAllaAutoSchedule = MakeCoreAllaButton("Lịch tự động", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
@@ -1305,16 +1339,14 @@ public sealed class MainForm : Form
         secondRowGrid.Controls.Add(_btnAllaAutoSchedule, 4, 0);
         panel.Controls.Add(secondRowGrid, 0, 1);
 
-        // Hàng 3 (5 cột bằng nhau 20% thẳng hàng cột với Hàng 2): Tất cả | Flow | Tiện ích | Setting Tự Động | Script Train
+        // Hàng 3 (5 cột bằng nhau 20% thẳng hàng cột với Hàng 2): Tất cả | Flow | Tiện ích | Cài đặt | Script Train
         var thirdRowGrid = CreateEqualButtonRowGrid(columnCount: 5, rowHeight: 40);
 
         _btnAllaAllMenu = MakeCoreAllaButton("Tất cả", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
         _btnAllaFlow = MakeCoreAllaButton("Flow", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
         _btnAllaTienIch = MakeCoreAllaButton("Tiện ích", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
-        _btnAllaSettingAuto = MakeCoreAllaButton("Setting Tự Động", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
+        _btnAllaSettingAuto = MakeCoreAllaButton("Cài đặt", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
         _btnAllaScriptTrain = MakeCoreAllaButton("Script Train", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
-
-        BuildFlowContextMenu();
 
         thirdRowGrid.Controls.Add(_btnAllaAllMenu, 0, 0);
         thirdRowGrid.Controls.Add(_btnAllaFlow, 1, 0);
@@ -1478,8 +1510,8 @@ public sealed class MainForm : Form
         _btnAllaStopTrain.Click += async (_, _) => await ClickAllaButtonSequentiallyAsync("Dừng Train");
         _btnAllaLoadConfig.Click += async (_, _) => await ExecuteConfigBankLoadAsync();
         _btnAllaSpecial.Click += async (_, _) => await ExecuteSpecialSequenceAsync();
-        _btnAllaAllMenu.Click += async (_, _) => await ToggleAllMenuMirrorAsync();
-        _btnAllaFlow.Click += (_, _) => ShowFlowDropdownMenu();
+        _btnAllaAllMenu.Click += (_, _) => OpenAllMenuSyncDialog();
+        _btnAllaFlow.Click += (_, _) => OpenFlowSyncDialog();
         _btnAllaTienIch.Click += (_, _) => OpenTienIchSyncDialog();
         _btnAllaSettingAuto.Click += async (_, _) => await ToggleSettingAutoMirrorAsync();
         _btnAllaScriptTrain.Click += (_, _) => OpenScriptTrainSyncDialog();
@@ -1758,9 +1790,7 @@ public sealed class MainForm : Form
             if (!_isControlling)
             {
                 _isControlling = true;
-                _btnToggleControl.Text = "⏹ Dừng điều khiển";
-                _btnToggleControl.BackColor = ThemeColors.Danger;
-                _btnToggleControl.FlatAppearance.MouseOverBackColor = Color.FromArgb(185, 28, 28);
+                UpdateControlModeButtonsUi();
                 _overlayTimer.Start();
             }
 
@@ -2351,6 +2381,22 @@ public sealed class MainForm : Form
             ThemeColors.Primary);
     }
 
+    private void UpdateControlModeButtonsUi()
+    {
+        if (_isControlling)
+        {
+            _btnToggleControl.Text = "⏹ Dừng điều khiển";
+            _btnToggleControl.BackColor = ThemeColors.Danger;
+            _btnToggleControl.FlatAppearance.MouseOverBackColor = Color.FromArgb(185, 28, 28);
+        }
+        else
+        {
+            _btnToggleControl.Text = "▶ Điều khiển";
+            _btnToggleControl.BackColor = ThemeColors.Success;
+            _btnToggleControl.FlatAppearance.MouseOverBackColor = ThemeColors.PrimaryHover;
+        }
+    }
+
     private void ToggleControlState()
     {
         if (_isControlling)
@@ -2368,19 +2414,18 @@ public sealed class MainForm : Form
 
         _isControlling = true;
         _activeGroupNumber = null;
+
         foreach (var win in _allWindows)
             win.IsControlled = win.IsSelected;
 
-        _btnToggleControl.Text = "⏹ Dừng điều khiển";
-        _btnToggleControl.BackColor = ThemeColors.Danger;
-        _btnToggleControl.FlatAppearance.MouseOverBackColor = Color.FromArgb(185, 28, 28);
-
+        UpdateControlModeButtonsUi();
         SyncOverlaysWithControlledWindows();
         _overlayTimer.Start();
 
         RebuildGroupControlBar();
         BindGridRows();
         UpdateBadges();
+
         DebugLogger.Info($"Bắt đầu điều khiển {selected.Count} cửa sổ: [{string.Join(", ", selected.Select(w => $"PID={w.ProcessId}({w.HwndHex})"))}]");
         SetStatus($"Đang điều khiển {selected.Count} cửa sổ đã chọn.", ThemeColors.Success);
     }
@@ -2400,10 +2445,7 @@ public sealed class MainForm : Form
         foreach (var win in _allWindows)
             win.IsControlled = false;
 
-        _btnToggleControl.Text = "▶ Điều khiển";
-        _btnToggleControl.BackColor = ThemeColors.Success;
-        _btnToggleControl.FlatAppearance.MouseOverBackColor = Color.FromArgb(21, 128, 61);
-
+        UpdateControlModeButtonsUi();
         RebuildGroupControlBar();
         BindGridRows();
         UpdateBadges();
@@ -2558,9 +2600,7 @@ public sealed class MainForm : Form
             win.IsControlled = inGroup;
         }
 
-        _btnToggleControl.Text = "⏹ Dừng điều khiển";
-        _btnToggleControl.BackColor = ThemeColors.Danger;
-        _btnToggleControl.FlatAppearance.MouseOverBackColor = Color.FromArgb(185, 28, 28);
+        UpdateControlModeButtonsUi();
 
         SyncOverlaysWithControlledWindows();
         _overlayTimer.Start();
@@ -3154,12 +3194,12 @@ public sealed class MainForm : Form
         SaveRotationSlots();
 
         _txtRotConfigBankDir.Clear();
-        // Mặc định sau khi thêm lịch sẽ tự động tắt tùy chọn Đặc biệt cho lần thêm kế tiếp
+        // Mặc định sau khi thêm lịch sẽ tự động tắt tùy chọn Premium cho lần thêm kế tiếp
         _chkRotUseSpecial.Checked = false;
         _numRotSpecialCount.Enabled = false;
 
-        DebugLogger.Info($"Đã thêm mốc Luân phiên: {candidate.TimeText} -> '{fullDir}' ({candidate.IniFileCount} file .ini, Đặc biệt: {candidate.SpecialDisplayText}).");
-        SetStatus($"Đã thêm mốc {candidate.TimeText} ({candidate.FolderDisplayName}, {candidate.IniFileCount} file .ini | Đặc biệt: {candidate.SpecialDisplayText}).", ThemeColors.Success);
+        DebugLogger.Info($"Đã thêm mốc Luân phiên: {candidate.TimeText} -> '{fullDir}' ({candidate.IniFileCount} file .ini, Premium: {candidate.SpecialDisplayText}).");
+        SetStatus($"Đã thêm mốc {candidate.TimeText} ({candidate.FolderDisplayName}, {candidate.IniFileCount} file .ini | Premium: {candidate.SpecialDisplayText}).", ThemeColors.Success);
     }
 
     private void RemoveSelectedRotationSlot()
@@ -3591,7 +3631,7 @@ public sealed class MainForm : Form
                     SetStatus($"[{modeLabel} 4/{totalSteps}] Đã Log All [{doneIdx}/{total}] — chờ {remainSec}s trước khi chuyển sang PID {nextWin.ProcessId}...", ThemeColors.Warning);
                 });
 
-            // BƯỚC 5 (tùy chọn): Bấm chuỗi tự động 'Đặc biệt' theo thứ tự K tiến trình đầu tiên đã nạp file .ini
+            // BƯỚC 5 (tùy chọn): Bấm chuỗi tự động 'Premium' theo thứ tự K tiến trình đầu tiên đã nạp file .ini
             string specialNote = string.Empty;
             if (useSpecial)
             {
@@ -3599,12 +3639,12 @@ public sealed class MainForm : Form
                 int specialLimit = Math.Min(requestedSpecialCount, loadedPairs > 0 ? loadedPairs : targets.Count);
                 var specialTargets = targets.Take(specialLimit).ToList();
 
-                DebugLogger.Info($"[{modeLabel} - Bước 5/5] Đang chạy quy trình 'Đặc biệt' theo thứ tự cho {specialTargets.Count} tiến trình đầu tiên...");
+                DebugLogger.Info($"[{modeLabel} - Bước 5/5] Đang chạy quy trình 'Premium' theo thứ tự cho {specialTargets.Count} tiến trình đầu tiên...");
                 await Task.Delay(1500, ct);
 
                 var (specOk, specErr) = await RunSpecialWorkflowSequentiallyAsync(
                     specialTargets,
-                    $"{modeLabel} 5/5 - Đặc biệt",
+                    $"{modeLabel} 5/5 - Premium",
                     stepText =>
                     {
                         _activeScheduleStepText = stepText;
@@ -3612,8 +3652,8 @@ public sealed class MainForm : Form
                     },
                     ct);
 
-                specialNote = $", Đặc biệt: {specOk}/{specialTargets.Count}";
-                DebugLogger.Info($"[{modeLabel} - Bước 5/5] Hoàn tất quy trình 'Đặc biệt': {specOk}/{specialTargets.Count} tiến trình không lỗi (tổng lỗi bước con={specErr}).");
+                specialNote = $", Premium: {specOk}/{specialTargets.Count}";
+                DebugLogger.Info($"[{modeLabel} - Bước 5/5] Hoàn tất quy trình 'Premium': {specOk}/{specialTargets.Count} tiến trình không lỗi (tổng lỗi bước con={specErr}).");
             }
 
             DebugLogger.Info($"================ HOÀN TẤT ({modeLabel}): Load={loadRes.Succeeded}, LogAll={logRes.Succeeded}/{targets.Count}{specialNote} ================");
@@ -3838,19 +3878,23 @@ public sealed class MainForm : Form
 
             DebugLogger.Info($"[{prefix} {idx}/{targets.Count}] Bắt đầu trên PID={target.ProcessId} ({target.Title})...");
 
-            // 1. Bấm tab "Đặc biệt" -> chờ 5s
-            string s1 = $"[{prefix} {idx}/{targets.Count}] Mở tab 'Đặc biệt' → PID {target.ProcessId}...";
-            onStepStatus?.Invoke($"Đặc biệt [{idx}/{targets.Count}]: Mở tab");
+            // 1. Bấm tab "Premium" (dự phòng bản cũ "Đặc biệt") -> chờ 5s
+            string s1 = $"[{prefix} {idx}/{targets.Count}] Mở tab 'Premium' → PID {target.ProcessId}...";
+            onStepStatus?.Invoke($"Premium [{idx}/{targets.Count}]: Mở tab");
             SetStatus(s1, ThemeColors.Primary);
 
-            var r1 = await _windowController.SelectTabOrClickSequentiallyAsync([target], "Đặc biệt", 0, null, ct);
+            var r1 = await _windowController.SelectTabOrClickSequentiallyAsync([target], "Premium", 0, null, ct);
+            if (r1.Failed > 0)
+            {
+                r1 = await _windowController.SelectTabOrClickSequentiallyAsync([target], "Đặc biệt", 0, null, ct);
+            }
             stepErrorsThisWindow += r1.Failed;
 
             for (int sec = 5; sec >= 1; sec--)
             {
                 ct.ThrowIfCancellationRequested();
-                onStepStatus?.Invoke($"Đặc biệt [{idx}/{targets.Count}]: Chờ {sec}s → Kết nối 15 Acc");
-                SetStatus($"[{prefix} {idx}/{targets.Count}] PID {target.ProcessId} — đã mở tab Đặc biệt, chờ {sec}s trước khi 'Kết nối 15 Acc'...", ThemeColors.Warning);
+                onStepStatus?.Invoke($"Premium [{idx}/{targets.Count}]: Chờ {sec}s → Kết nối 15 Acc");
+                SetStatus($"[{prefix} {idx}/{targets.Count}] PID {target.ProcessId} — đã mở tab Premium, chờ {sec}s trước khi 'Kết nối 15 Acc'...", ThemeColors.Warning);
                 await Task.Delay(1000, ct);
             }
 
@@ -3867,7 +3911,7 @@ public sealed class MainForm : Form
             }
 
             // 2. Bấm "Kết nối 15 Acc" -> chờ 5s
-            onStepStatus?.Invoke($"Đặc biệt [{idx}/{targets.Count}]: Kết nối 15 Acc");
+            onStepStatus?.Invoke($"Premium [{idx}/{targets.Count}]: Kết nối 15 Acc");
             SetStatus($"[{prefix} {idx}/{targets.Count}] Bấm 'Kết nối 15 Acc' → PID {target.ProcessId}...", ThemeColors.Primary);
             var r2 = await _windowController.SendControlClickAsync([target], "Kết nối 15 Acc", null, null, ControlClickMethod.UiAutomationInvoke, false, 0, null, ct);
             stepErrorsThisWindow += r2.Failed;
@@ -3875,13 +3919,13 @@ public sealed class MainForm : Form
             for (int sec = 5; sec >= 1; sec--)
             {
                 ct.ThrowIfCancellationRequested();
-                onStepStatus?.Invoke($"Đặc biệt [{idx}/{targets.Count}]: Chờ {sec}s → Quà & Vận tiêu");
+                onStepStatus?.Invoke($"Premium [{idx}/{targets.Count}]: Chờ {sec}s → Quà & Vận tiêu");
                 SetStatus($"[{prefix} {idx}/{targets.Count}] PID {target.ProcessId} — đã bấm Kết nối 15 Acc, chờ {sec}s trước khi 'Nhận quà & Vận tiêu'...", ThemeColors.Warning);
                 await Task.Delay(1000, ct);
             }
 
             // 3. Bấm "Nhận quà & Vận tiêu" -> chờ 60s
-            onStepStatus?.Invoke($"Đặc biệt [{idx}/{targets.Count}]: Quà & Vận tiêu");
+            onStepStatus?.Invoke($"Premium [{idx}/{targets.Count}]: Quà & Vận tiêu");
             SetStatus($"[{prefix} {idx}/{targets.Count}] Bấm 'Nhận quà & Vận tiêu' → PID {target.ProcessId}...", ThemeColors.Primary);
             var r3 = await _windowController.SendControlClickAsync([target], "Nhận quà & Vận tiêu", null, null, ControlClickMethod.UiAutomationInvoke, false, 0, null, ct);
             stepErrorsThisWindow += r3.Failed;
@@ -3889,13 +3933,13 @@ public sealed class MainForm : Form
             for (int sec = 60; sec >= 1; sec--)
             {
                 ct.ThrowIfCancellationRequested();
-                onStepStatus?.Invoke($"Đặc biệt [{idx}/{targets.Count}]: Chờ {sec}s → PBĐ");
+                onStepStatus?.Invoke($"Premium [{idx}/{targets.Count}]: Chờ {sec}s → PBĐ");
                 SetStatus($"[{prefix} {idx}/{targets.Count}] PID {target.ProcessId} — chờ {sec}s trước khi bấm 'PBĐ Tất cả (2x)'...", ThemeColors.Warning);
                 await Task.Delay(1000, ct);
             }
 
             // 4. Bấm "PBĐ Tất cả (2x)"
-            onStepStatus?.Invoke($"Đặc biệt [{idx}/{targets.Count}]: PBĐ (2x)");
+            onStepStatus?.Invoke($"Premium [{idx}/{targets.Count}]: PBĐ (2x)");
             SetStatus($"[{prefix} {idx}/{targets.Count}] Bấm 'PBĐ Tất cả (2x)' → PID {target.ProcessId}...", ThemeColors.Primary);
             var r4 = await _windowController.SendControlClickAsync([target], "PBĐ Tất cả (2x)", null, null, ControlClickMethod.UiAutomationInvoke, false, 0, null, ct);
             stepErrorsThisWindow += r4.Failed;
@@ -3926,7 +3970,7 @@ public sealed class MainForm : Form
         var targets = GetControlledWindows();
         if (targets.Count == 0)
         {
-            SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để chạy tác vụ Đặc biệt.", ThemeColors.Warning);
+            SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để chạy tác vụ Premium.", ThemeColors.Warning);
             return;
         }
 
@@ -3935,27 +3979,27 @@ public sealed class MainForm : Form
         CancellationToken ct = _inputCts.Token;
 
         ToggleAllaButtons(false);
-        DebugLogger.Info($"================ BẮT ĐẦU QUY TRÌNH 'ĐẶC BIỆT' TRÊN {targets.Count} TIẾN TRÌNH ================");
+        DebugLogger.Info($"================ BẮT ĐẦU QUY TRÌNH 'PREMIUM' TRÊN {targets.Count} TIẾN TRÌNH ================");
 
         try
         {
-            var (cleanProcesses, totalErrors) = await RunSpecialWorkflowSequentiallyAsync(targets, "Đặc biệt", null, ct);
-            DebugLogger.Info($"================ HOÀN TẤT QUY TRÌNH 'ĐẶC BIỆT' ({cleanProcesses}/{targets.Count} thành công, {totalErrors} lỗi) ================");
+            var (cleanProcesses, totalErrors) = await RunSpecialWorkflowSequentiallyAsync(targets, "Premium", null, ct);
+            DebugLogger.Info($"================ HOÀN TẤT QUY TRÌNH 'PREMIUM' ({cleanProcesses}/{targets.Count} thành công, {totalErrors} lỗi) ================");
 
             if (totalErrors == 0)
-                SetStatus($"Thực hiện xong quy trình Đặc biệt trên {cleanProcesses}/{targets.Count} tiến trình!", ThemeColors.Success);
+                SetStatus($"Thực hiện xong quy trình Premium trên {cleanProcesses}/{targets.Count} tiến trình!", ThemeColors.Success);
             else
-                SetStatus($"Hoàn tất quy trình Đặc biệt ({cleanProcesses}/{targets.Count} sạch lỗi, {totalErrors} lỗi bước con — xem Nhật ký Debug).", ThemeColors.Warning);
+                SetStatus($"Hoàn tất quy trình Premium ({cleanProcesses}/{targets.Count} sạch lỗi, {totalErrors} lỗi bước con).", ThemeColors.Warning);
         }
         catch (OperationCanceledException)
         {
-            DebugLogger.Warn("[Đặc biệt] Đã hủy quy trình Đặc biệt giữa chừng.");
-            SetStatus("Đã dừng quy trình Đặc biệt.", ThemeColors.Warning);
+            DebugLogger.Warn("[Premium] Đã hủy quy trình Premium giữa chừng.");
+            SetStatus("Đã dừng quy trình Premium.", ThemeColors.Warning);
         }
         catch (Exception ex)
         {
-            DebugLogger.Error($"[Đặc biệt] Lỗi ngoại lệ: {ex}");
-            SetStatus($"Lỗi quy trình Đặc biệt: {ex.Message}", ThemeColors.Danger);
+            DebugLogger.Error($"[Premium] Lỗi ngoại lệ: {ex}");
+            SetStatus($"Lỗi quy trình Premium: {ex.Message}", ThemeColors.Danger);
         }
         finally
         {
@@ -3963,14 +4007,8 @@ public sealed class MainForm : Form
         }
     }
 
-    private async Task ToggleAllMenuMirrorAsync()
+    private void OpenAllMenuSyncDialog()
     {
-        if (_mirrorService.CurrentMode == ActiveMirrorMode.AllMenu)
-        {
-            _mirrorService.StopActiveSession(silent: false, customMessage: "Đã hủy phiên đồng bộ 'Tất cả'.");
-            return;
-        }
-
         if (!EnsureControllingActive())
             return;
 
@@ -3981,7 +4019,40 @@ public sealed class MainForm : Form
             return;
         }
 
-        await _mirrorService.StartAllMenuSessionAsync(targets);
+        _mirrorService.StopActiveSession(silent: true);
+
+        using var dlg = new MenuActionSyncForm(
+            "Tất cả",
+            targets,
+            () => (int)_numWindowDelayMs.Value,
+            (msg, col) => SetStatus(msg, col),
+            DefaultAllMenuItems);
+
+        dlg.ShowDialog(this);
+    }
+
+    private void OpenFlowSyncDialog()
+    {
+        if (!EnsureControllingActive())
+            return;
+
+        var targets = GetControlledWindows();
+        if (targets.Count == 0)
+        {
+            SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để mở 'Flow'.", ThemeColors.Warning);
+            return;
+        }
+
+        _mirrorService.StopActiveSession(silent: true);
+
+        using var dlg = new MenuActionSyncForm(
+            "Flow",
+            targets,
+            () => (int)_numWindowDelayMs.Value,
+            (msg, col) => SetStatus(msg, col),
+            DefaultFlowMenuItems);
+
+        dlg.ShowDialog(this);
     }
 
     private Task ToggleSettingAutoMirrorAsync()
@@ -3992,7 +4063,7 @@ public sealed class MainForm : Form
         var targets = GetControlledWindows();
         if (targets.Count == 0)
         {
-            SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để mở 'Setting Tự Động'.", ThemeColors.Warning);
+            SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để mở 'Cài đặt'.", ThemeColors.Warning);
             return Task.CompletedTask;
         }
 
@@ -4025,7 +4096,7 @@ public sealed class MainForm : Form
             case ActiveMirrorMode.SettingAuto:
                 ToggleAllaButtons(false);
                 _btnAllaSettingAuto.Enabled = true;
-                _btnAllaSettingAuto.Text = "Dừng Setting";
+                _btnAllaSettingAuto.Text = "Dừng Cài đặt";
                 _btnAllaSettingAuto.BackColor = Color.FromArgb(254, 242, 242);
                 _btnAllaSettingAuto.ForeColor = ThemeColors.Danger;
                 break;
@@ -4035,7 +4106,7 @@ public sealed class MainForm : Form
                 _btnAllaAllMenu.BackColor = ThemeColors.SecondaryBtnBg;
                 _btnAllaAllMenu.ForeColor = ThemeColors.TextPrimary;
 
-                _btnAllaSettingAuto.Text = "Setting Tự Động";
+                _btnAllaSettingAuto.Text = "Cài đặt";
                 _btnAllaSettingAuto.BackColor = ThemeColors.SecondaryBtnBg;
                 _btnAllaSettingAuto.ForeColor = ThemeColors.TextPrimary;
 
@@ -4325,140 +4396,6 @@ public sealed class MainForm : Form
         }
 
         return (UiAutomationHelper.CheckBoxEnsureStatus.NotFound, $"Không tìm thấy tab 'Thông báo & Chat' / 'Shop' hoặc hộp kiểm '{checkBoxName}'.");
-    }
-
-    private void BuildFlowContextMenu()
-    {
-        _flowContextMenu = new ContextMenuStrip
-        {
-            Font = new Font("Segoe UI", 9f),
-            BackColor = Color.White,
-            ShowImageMargin = false
-        };
-
-        string?[] flowItems =
-        [
-            "Cắn phù - dị giới",
-            null,
-            "Nhặt item CHB BLG",
-            "Vào event 2k",
-            "Vào 40NPC",
-            "Đánh 3 lượt boss đoàn",
-            "Đánh boss thế giới 5 lần",
-            "Bán đồ",
-            "Mua HP",
-            "Mua SP",
-            "Solo PBĐ 50 + 80",
-            "PBĐ tìm kho báu 1 lần",
-            "PBĐ tìm kho báu 2 lần liên tiếp",
-            null,
-            "Chạy PB đội 20 50 80 solo",
-            "Chạy PB đội 20 50 80 đội (chủ party)",
-            null,
-            "Hợp hết lông (tới cấp 5)",
-            "Đổi vé & nâng cấp ngựa",
-            "Mở - phân giải - vứt hộp 50",
-            null,
-            "Mở thành cự thú"
-        ];
-
-        foreach (string? itemText in flowItems)
-        {
-            if (itemText is null)
-            {
-                _flowContextMenu.Items.Add(new ToolStripSeparator());
-                continue;
-            }
-
-            string captured = itemText;
-            var mi = new ToolStripMenuItem(captured);
-            mi.Click += async (_, _) => await ExecuteFlowBatchAsync(captured);
-            _flowContextMenu.Items.Add(mi);
-        }
-    }
-
-    private void ShowFlowDropdownMenu()
-    {
-        if (!EnsureControllingActive())
-            return;
-
-        if (GetControlledWindows().Count == 0)
-        {
-            SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để sử dụng Flow.", ThemeColors.Warning);
-            return;
-        }
-
-        _flowContextMenu.Show(_btnAllaFlow, new Point(0, _btnAllaFlow.Height));
-    }
-
-    private async Task ExecuteFlowBatchAsync(string flowItemText)
-    {
-        if (!EnsureControllingActive())
-            return;
-
-        var targets = GetControlledWindows();
-        if (targets.Count == 0)
-        {
-            SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để chạy Flow.", ThemeColors.Warning);
-            return;
-        }
-
-        _inputCts?.Cancel();
-        _inputCts = new CancellationTokenSource();
-        CancellationToken ct = _inputCts.Token;
-
-        ToggleAllaButtons(false);
-        int delayMs = (int)_numWindowDelayMs.Value;
-        int succeeded = 0;
-        int failed = 0;
-        string? lastErr = null;
-
-        DebugLogger.Info($"=== Bắt đầu Flow '{flowItemText}' trên {targets.Count} tiến trình (Delay={delayMs}ms) ===");
-
-        try
-        {
-            for (int i = 0; i < targets.Count; i++)
-            {
-                ct.ThrowIfCancellationRequested();
-                var target = targets[i];
-                SetStatus($"[Flow: {flowItemText}] [{i + 1}/{targets.Count}] → PID {target.ProcessId} ({target.Title})...", ThemeColors.Primary);
-
-                var (ok, method, err) = await UiAutomationHelper.ExecuteFlowMenuItemAsync(target.Hwnd, target.ProcessId, flowItemText, ct);
-                if (ok)
-                {
-                    succeeded++;
-                    DebugLogger.Info($"[Flow] [{i + 1}/{targets.Count}] PID={target.ProcessId}: THÀNH CÔNG '{flowItemText}' ({method}).");
-                }
-                else
-                {
-                    failed++;
-                    lastErr = err;
-                    DebugLogger.Warn($"[Flow] [{i + 1}/{targets.Count}] PID={target.ProcessId}: THẤT BẠI '{flowItemText}' -> {err}");
-                }
-
-                if (delayMs > 0 && i < targets.Count - 1)
-                    await Task.Delay(delayMs, ct);
-            }
-
-            if (failed == 0)
-                SetStatus($"Hoàn tất Flow '{flowItemText}' trên {succeeded}/{targets.Count} tiến trình!", ThemeColors.Success);
-            else
-                SetStatus($"Xong Flow '{flowItemText}': {succeeded}/{targets.Count} thành công, {failed} lỗi ({lastErr}).", ThemeColors.Warning);
-        }
-        catch (OperationCanceledException)
-        {
-            DebugLogger.Warn($"[Flow] Đã hủy Flow '{flowItemText}' giữa chừng.");
-            SetStatus($"Đã dừng Flow '{flowItemText}'.", ThemeColors.Warning);
-        }
-        catch (Exception ex)
-        {
-            DebugLogger.Error($"[Flow] Lỗi ngoại lệ: {ex.Message}");
-            SetStatus($"Lỗi Flow '{flowItemText}': {ex.Message}", ThemeColors.Danger);
-        }
-        finally
-        {
-            ToggleAllaButtons(true);
-        }
     }
 
     private void OpenScriptTrainSyncDialog()

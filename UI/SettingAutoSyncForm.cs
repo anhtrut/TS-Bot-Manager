@@ -5,9 +5,7 @@ using BotManager.Services;
 namespace BotManager.UI;
 
 /// <summary>
-/// CheckBox giả lập hỗ trợ 4 trạng thái trực quan:
-/// - Click thường: Tick Xanh dương (Bật) ↔ Trống (Tắt)
-/// - Shift + Click: Tick Đỏ (Bật toàn đội) ↔ Viền đỏ gạch ngang (Tắt toàn đội)
+/// CheckBox giả lập 2 trạng thái chuẩn (Tick xanh dương = Bật / Trống = Tắt).
 /// </summary>
 public sealed class TriColorSettingCheckBox : Control
 {
@@ -76,21 +74,10 @@ public sealed class TriColorSettingCheckBox : Control
         if (e.Button != MouseButtons.Left || !Enabled)
             return;
 
-        bool shiftHeld = (ModifierKeys & Keys.Shift) == Keys.Shift;
-        if (shiftHeld)
-        {
-            // Shift + Click: chuyển sang Tick Đỏ (hoặc nếu đang Tick Đỏ -> chuyển sang Tắt Shift viền đỏ)
-            State = _state == SettingCheckState.CheckedShift
-                ? SettingCheckState.UncheckedShift
-                : SettingCheckState.CheckedShift;
-        }
-        else
-        {
-            // Click thường: nếu đang bật (xanh hoặc đỏ) -> tắt; nếu đang tắt -> bật xanh dương
-            State = _state is SettingCheckState.CheckedNormal or SettingCheckState.CheckedShift
-                ? SettingCheckState.UncheckedNormal
-                : SettingCheckState.CheckedNormal;
-        }
+        // Click bật/tắt chuẩn (không còn Shift+Click tick đỏ)
+        State = _state is SettingCheckState.CheckedNormal or SettingCheckState.CheckedShift
+            ? SettingCheckState.UncheckedNormal
+            : SettingCheckState.CheckedNormal;
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -196,10 +183,9 @@ public sealed class TriColorSettingCheckBox : Control
 }
 
 /// <summary>
-/// Cửa sổ giả lập điều khiển tổng "Setting Tự Động":
-/// - Cho phép thiết lập bảng tiêu chuẩn (Click = tick xanh dương, Shift+Click = tick đỏ)
-/// - Bấm "Đồng bộ hóa ngay" để áp dụng chạy ngầm lên toàn bộ tiến trình đang điều khiển
-/// - Tự động so sánh & xác minh lại trạng thái sau khi bấm trên từng tiến trình.
+/// Cửa sổ giả lập điều khiển tổng "Cài đặt" ([Cài đặt] trên tiến trình Alla AI):
+/// - Tick chọn các mục cài đặt, hỗ trợ đồng bộ cả tài khoản phụ và thông số HP/SP
+/// - Bấm "Đồng bộ hóa ngay" để áp dụng chạy ngầm lên toàn bộ tiến trình đang điều khiển và tự bấm F2 lưu cấu hình.
 /// </summary>
 public sealed class SettingAutoSyncForm : Form
 {
@@ -252,7 +238,7 @@ public sealed class SettingAutoSyncForm : Form
 
     private void InitializeForm()
     {
-        Text = $"Setting Tự Động — Điều khiển tổng ({_targets.Count} tiến trình)";
+        Text = $"Cài đặt ({_targets.Count} tiến trình)";
         Size = new Size(920, 680);
         MinimumSize = new Size(760, 560);
         StartPosition = FormStartPosition.CenterParent;
@@ -268,34 +254,23 @@ public sealed class SettingAutoSyncForm : Form
         var header = new GradientPanel
         {
             Dock = DockStyle.Top,
-            Height = 52,
+            Height = 46,
             StartColor = ThemeColors.PrimaryDark,
             EndColor = ThemeColors.PrimaryLight,
-            Padding = new Padding(14, 6, 14, 6)
+            Padding = new Padding(14, 0, 14, 0)
         };
 
         var lblTitle = new Label
         {
-            Text = $"⚙ Setting Tự Động — Giả lập điều khiển tổng ({_targets.Count} tiến trình)",
+            Text = $"Cài đặt ({_targets.Count} tiến trình)",
             Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
             ForeColor = Color.White,
             BackColor = Color.Transparent,
-            AutoSize = true,
-            Location = new Point(14, 6)
-        };
-
-        var lblLegend = new Label
-        {
-            Text = "Click thường = Tick xanh dương (Bật/Tắt)    •    Shift + Click = Tick đỏ (Áp dụng toàn đội)    •    Xong tự bấm F2 lưu cấu hình",
-            Font = new Font("Segoe UI", 8.25f, FontStyle.Regular),
-            ForeColor = Color.FromArgb(219, 234, 254),
-            BackColor = Color.Transparent,
-            AutoSize = true,
-            Location = new Point(14, 29)
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft
         };
 
         header.Controls.Add(lblTitle);
-        header.Controls.Add(lblLegend);
 
         // Footer: trạng thái xác minh + nút Đồng bộ hóa ngay / Hủy
         var footer = new Panel
@@ -338,7 +313,7 @@ public sealed class SettingAutoSyncForm : Form
         _lblProgressStatus = new Label
         {
             Dock = DockStyle.Fill,
-            Text = "Đang chuẩn bị bảng Setting Tự Động...",
+            Text = "Đang chuẩn bị bảng Cài đặt...",
             ForeColor = ThemeColors.Primary,
             Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
             TextAlign = ContentAlignment.MiddleLeft
@@ -347,8 +322,8 @@ public sealed class SettingAutoSyncForm : Form
         _lblSummaryCounts = new Label
         {
             Dock = DockStyle.Right,
-            Width = 280,
-            Text = "Tick xanh: 0 | Tick đỏ (Shift): 0",
+            Width = 220,
+            Text = "Đã chọn: 0 mục",
             ForeColor = ThemeColors.TextSecondary,
             Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
             TextAlign = ContentAlignment.MiddleRight
@@ -395,7 +370,7 @@ public sealed class SettingAutoSyncForm : Form
 
         _chkCloseAfterSync = new CheckBox
         {
-            Text = "Tự đóng Setting",
+            Text = "Tự đóng Cài đặt",
             Checked = true,
             AutoSize = true,
             ForeColor = ThemeColors.TextSecondary,
@@ -458,7 +433,7 @@ public sealed class SettingAutoSyncForm : Form
             return;
 
         SetUiBusyForLoad(true);
-        _lblProgressStatus.Text = "Đang đọc danh sách & trạng thái Setting Tự Động từ tiến trình mẫu (tự mở Menu & Party nếu thu gọn)...";
+        _lblProgressStatus.Text = "Đang đọc danh sách & trạng thái Cài đặt từ tiến trình mẫu (tự mở Menu & Party nếu thu gọn)...";
         _lblProgressStatus.ForeColor = ThemeColors.Primary;
 
         List<UiaSettingCheckBoxInfo> scanned = [];
@@ -476,9 +451,9 @@ public sealed class SettingAutoSyncForm : Form
                     await Task.Delay(160, cts.Token);
                     scanned = await Task.Run(() => UiAutomationHelper.ScanSettingCheckBoxes(settingHwnd), cts.Token);
                     scannedHpSp = await Task.Run(() => UiAutomationHelper.ReadHpSpValues(settingHwnd), cts.Token);
-                    // Tự đóng lại cửa sổ Setting trên tiến trình 1 sau khi đọc mẫu xong để không che màn hình
+                    // Tự đóng lại cửa sổ Cài đặt trên tiến trình 1 sau khi đọc mẫu xong để không che màn hình
                     await UiAutomationHelper.CloseSettingWindowAsync(settingHwnd, isSep, CancellationToken.None);
-                    AppendLog($"✓ Đã đọc {scanned.Count} ô Setting Tự Động từ tiến trình mẫu PID={master.ProcessId} ({master.Title}).");
+                    AppendLog($"✓ Đã đọc {scanned.Count} ô Cài đặt từ tiến trình mẫu PID={master.ProcessId} ({master.Title}).");
                 }
                 else
                 {
@@ -858,13 +833,8 @@ public sealed class SettingAutoSyncForm : Form
 
     private void UpdateSummaryCounts()
     {
-        int blue = _checkBoxes.Count(c => c.State == SettingCheckState.CheckedNormal);
-        int redOn = _checkBoxes.Count(c => c.State == SettingCheckState.CheckedShift);
-        int redOff = _checkBoxes.Count(c => c.State == SettingCheckState.UncheckedShift);
-
-        _lblSummaryCounts.Text = redOff > 0
-            ? $"Tick xanh: {blue} | Tick đỏ: {redOn} | Tắt Shift: {redOff}"
-            : $"Tick xanh: {blue} | Tick đỏ (Shift): {redOn}";
+        int selected = _checkBoxes.Count(c => c.State is SettingCheckState.CheckedNormal or SettingCheckState.CheckedShift);
+        _lblSummaryCounts.Text = $"Đã chọn: {selected}/{_checkBoxes.Count} mục";
     }
 
     private void OnCancelOrStopClicked()
@@ -893,8 +863,7 @@ public sealed class SettingAutoSyncForm : Form
         bool syncSubAccounts = _chkSyncSubAccounts.Checked;
         bool closeAfter = _chkCloseAfterSync.Checked;
 
-        int redCount = specs.Count(s => s.TargetState is SettingCheckState.CheckedShift or SettingCheckState.UncheckedShift);
-        int blueCount = specs.Count(s => s.TargetState == SettingCheckState.CheckedNormal);
+        int selectedCount = specs.Count(s => s.TargetState is SettingCheckState.CheckedNormal or SettingCheckState.CheckedShift);
 
         _isSyncing = true;
         _syncCts?.Cancel();
@@ -902,12 +871,12 @@ public sealed class SettingAutoSyncForm : Form
         CancellationToken ct = _syncCts.Token;
 
         SetUiBusyForSync(true);
-        _progressBar.Maximum = _targets.Count * 2; // Nửa đầu: Đồng bộ Setting, nửa sau: Bấm F2 lưu cấu hình
+        _progressBar.Maximum = _targets.Count * 2; // Nửa đầu: Đồng bộ Cài đặt, nửa sau: Bấm F2 lưu cấu hình
         _progressBar.Value = 0;
         _txtVerifyLog.Clear();
 
-        AppendLog($"=== Bắt đầu đồng bộ Setting Tự Động tới {_targets.Count} tiến trình (Xanh={blueCount}, Đỏ/Shift={redCount}, TK phụ={(syncSubAccounts ? "Có" : "Không")}, HP/SP={(hpSpSpec.HasAnyChange ? "Có" : "Giữ nguyên")}) ===");
-        DebugLogger.Info($"[Setting Tổng] Bắt đầu đồng bộ {specs.Count} ô tiêu chuẩn (Xanh={blueCount}, Đỏ/Shift={redCount}, SubAcc={syncSubAccounts}, HpSpChanged={hpSpSpec.HasAnyChange}) tới {_targets.Count} tiến trình...");
+        AppendLog($"=== Bắt đầu đồng bộ Cài đặt tới {_targets.Count} tiến trình (Bật={selectedCount}/{specs.Count}, TK phụ={(syncSubAccounts ? "Có" : "Không")}, HP/SP={(hpSpSpec.HasAnyChange ? "Có" : "Giữ nguyên")}) ===");
+        DebugLogger.Info($"[Cài đặt] Bắt đầu đồng bộ {specs.Count} ô tiêu chuẩn (Bật={selectedCount}, SubAcc={syncSubAccounts}, HpSpChanged={hpSpSpec.HasAnyChange}) tới {_targets.Count} tiến trình...");
 
         int delayMs = Math.Max(100, _getDelayMs());
         int fullMatchProcesses = 0;
@@ -997,8 +966,8 @@ public sealed class SettingAutoSyncForm : Form
             AppendLog($"✓ Đã bấm Lưu Nhanh (F2) xong cho {savedOk}/{_targets.Count} tiến trình.");
 
             string finalMsg = partialOrErrorProcesses == 0
-                ? $"Hoàn tất Setting Tự Động & Lưu F2: {fullMatchProcesses}/{_targets.Count} tiến trình KHỚP 100% (F2: {savedOk}/{_targets.Count})!"
-                : $"Hoàn tất Setting Tự Động: {fullMatchProcesses}/{_targets.Count} khớp 100%, {partialOrErrorProcesses} lệch/lỗi (F2: {savedOk}/{_targets.Count}).";
+                ? $"Hoàn tất Cài đặt & Lưu F2: {fullMatchProcesses}/{_targets.Count} tiến trình KHỚP 100% (F2: {savedOk}/{_targets.Count})!"
+                : $"Hoàn tất Cài đặt: {fullMatchProcesses}/{_targets.Count} khớp 100%, {partialOrErrorProcesses} lệch/lỗi (F2: {savedOk}/{_targets.Count}).";
 
             _lblProgressStatus.Text = finalMsg;
             _lblProgressStatus.ForeColor = partialOrErrorProcesses == 0 ? ThemeColors.Primary : ThemeColors.Danger;
@@ -1007,7 +976,7 @@ public sealed class SettingAutoSyncForm : Form
         }
         catch (OperationCanceledException)
         {
-            string cancelMsg = "Đã dừng đồng bộ hóa Setting Tự Động giữa chừng.";
+            string cancelMsg = "Đã dừng đồng bộ hóa Cài đặt giữa chừng.";
             _lblProgressStatus.Text = cancelMsg;
             _lblProgressStatus.ForeColor = ThemeColors.Warning;
             _onMainStatus(cancelMsg, ThemeColors.Warning);
@@ -1015,7 +984,7 @@ public sealed class SettingAutoSyncForm : Form
         }
         catch (Exception ex)
         {
-            string errMsg = $"Lỗi ngoại lệ khi đồng bộ Setting Tự Động: {ex.Message}";
+            string errMsg = $"Lỗi ngoại lệ khi đồng bộ Cài đặt: {ex.Message}";
             _lblProgressStatus.Text = errMsg;
             _lblProgressStatus.ForeColor = ThemeColors.Danger;
             _onMainStatus(errMsg, ThemeColors.Danger);
