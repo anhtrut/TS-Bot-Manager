@@ -4112,6 +4112,7 @@ public static class UiAutomationHelper
             {
                 int scannedAccounts = 0;
                 string? lastErr = null;
+                bool startWithGoldTab = false;
 
                 for (int t = 0; t < teamTabs.Count; t++)
                 {
@@ -4128,10 +4129,10 @@ public static class UiAutomationHelper
                         continue;
                     }
 
-                    await Task.Delay(90, ct);
+                    await Task.Delay(55, ct);
                     scannedAccounts++;
 
-                    var accErr = await CheckFurnaceOnCurrentAccountFastAsync(
+                    var (accErr, endedOnGoldTab) = await CheckFurnaceOnCurrentAccountFastAsync(
                         mainHwnd,
                         pid,
                         windowTitle,
@@ -4139,16 +4140,19 @@ public static class UiAutomationHelper
                         tab.NormalizedName,
                         targetItemIds,
                         scanOptions,
+                        preferGoldFirst: startWithGoldTab,
                         entries,
                         onEntryFound,
                         onProgressText,
                         ct);
 
+                    startWithGoldTab = endedOnGoldTab;
+
                     if (!string.IsNullOrWhiteSpace(accErr))
                         lastErr = $"[Acc {slotNumber}] {accErr}";
 
                     if (t < teamTabs.Count - 1)
-                        await Task.Delay(50, ct);
+                        await Task.Delay(20, ct);
                 }
 
                 // Trả lại tab đầu tiên (Acc 1) cho gọn
@@ -4164,7 +4168,7 @@ public static class UiAutomationHelper
 
         await EnsureOnAnyTeamMemberTabAsync(mainHwnd, ct);
         onProgressText?.Invoke($"{windowTitle} — Đang kiểm tra Lò & Thùng đồ...");
-        string? singleErr = await CheckFurnaceOnCurrentAccountFastAsync(
+        var (singleErr, _) = await CheckFurnaceOnCurrentAccountFastAsync(
             mainHwnd,
             pid,
             windowTitle,
@@ -4172,6 +4176,7 @@ public static class UiAutomationHelper
             accountName: "Acc 1",
             targetItemIds,
             scanOptions,
+            preferGoldFirst: false,
             entries,
             onEntryFound,
             onProgressText,
@@ -4180,7 +4185,7 @@ public static class UiAutomationHelper
         return new FurnaceWindowCheckResult(string.IsNullOrWhiteSpace(singleErr), 1, entries, singleErr);
     }
 
-    private static async Task<string?> CheckFurnaceOnCurrentAccountFastAsync(
+    private static async Task<(string? Error, bool EndedOnGoldTab)> CheckFurnaceOnCurrentAccountFastAsync(
         IntPtr mainHwnd,
         uint pid,
         string windowTitle,
@@ -4188,40 +4193,64 @@ public static class UiAutomationHelper
         string accountName,
         HashSet<string> targetItemIds,
         FurnaceScanOptions scanOptions,
+        bool preferGoldFirst,
         List<FurnaceCheckReportEntry> allEntries,
         Action<FurnaceCheckReportEntry>? onEntryFound,
         Action<string>? onProgressText,
         CancellationToken ct)
     {
-        // 1. Quét nhanh Lò thường & Lò hoàng kim (bằng CacheRequest siêu tốc)
+        // 1. Mở tab Shop và quét nhanh đúng loại lò đã chọn (chỉ 1 chế độ tại một thời điểm)
         var (shopOk, shopErr) = await EnsureInShopTabAsync(mainHwnd, ct);
         if (!shopOk)
-            return shopErr ?? "Không mở được tab Shop.";
+            return (shopErr ?? "Không mở được tab Shop.", false);
 
         var matchedItems = new List<FurnaceItemMatch>();
+        bool endedOnGold = false;
 
-        var (normTabOk, _, _) = await SelectTabItemOnlyAsync(mainHwnd, "Lò thường", ct);
-        if (normTabOk)
+        // Chế độ chỉ quét Lò Trang bị (1.340): Lò trang bị giá 1.340 chỉ xuất hiện trong "Lò thường" (HK giá 100/520/1.380),
+        // nên chỉ cần quét 1 tab "Lò thường" -> nhanh gấp đôi!
+        if (scanOptions.ScanEquipmentFurnace && !scanOptions.ScanSkillAndSealFurnace)
         {
-            await Task.Delay(95, ct);
+            var (normTabOk, _, _) = await SelectTabItemOnlyAsync(mainHwnd, "Lò thường", ct);
+            if (!normTabOk)
+                return ("Không thấy tab 'Lò thường' trong Shop.", false);
+
+            await Task.Delay(55, ct);
             var normalMatches = await Task.Run(() => ScanVisibleFurnaceItems(mainHwnd, "Lò thường", targetItemIds, scanOptions), ct);
             matchedItems.AddRange(normalMatches);
+            endedOnGold = false;
         }
-
-        var (goldTabOk, _, _) = await SelectTabItemOnlyAsync(mainHwnd, "Lò hoàng kim", ct);
-        if (goldTabOk)
+        else
         {
-            await Task.Delay(95, ct);
-            var goldMatches = await Task.Run(() => ScanVisibleFurnaceItems(mainHwnd, "Lò hoàng kim", targetItemIds, scanOptions), ct);
-            matchedItems.AddRange(goldMatches);
+            // Chế độ Lò Bí cấp - Kim tỏa: quét zig-zag (Lò thường <-> Lò hoàng kim) giữa các Acc để giảm số lần chuyển tab
+            string firstTab = preferGoldFirst ? "Lò hoàng kim" : "Lò thường";
+            string secondTab = preferGoldFirst ? "Lò thường" : "Lò hoàng kim";
+
+            var (firstOk, _, _) = await SelectTabItemOnlyAsync(mainHwnd, firstTab, ct);
+            if (firstOk)
+            {
+                await Task.Delay(55, ct);
+                var firstMatches = await Task.Run(() => ScanVisibleFurnaceItems(mainHwnd, firstTab, targetItemIds, scanOptions), ct);
+                matchedItems.AddRange(firstMatches);
+                endedOnGold = firstTab.Contains("hoàng kim", StringComparison.OrdinalIgnoreCase);
+            }
+
+            var (secondOk, _, _) = await SelectTabItemOnlyAsync(mainHwnd, secondTab, ct);
+            if (secondOk)
+            {
+                await Task.Delay(55, ct);
+                var secondMatches = await Task.Run(() => ScanVisibleFurnaceItems(mainHwnd, secondTab, targetItemIds, scanOptions), ct);
+                matchedItems.AddRange(secondMatches);
+                endedOnGold = secondTab.Contains("hoàng kim", StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (!firstOk && !secondOk)
+                return ("Không thấy tab 'Lò thường' hay 'Lò hoàng kim' trong Shop.", false);
         }
 
-        if (!normTabOk && !goldTabOk)
-            return "Không thấy tab 'Lò thường' hay 'Lò hoàng kim' trong Shop.";
-
-        // Không có item nào khớp trên tài khoản này -> bỏ qua mở Thùng đồ để tăng tốc gấp 5-8 lần!
+        // Không có item nào khớp trên tài khoản này -> bỏ qua mở Thùng đồ để giữ tốc độ tối đa!
         if (matchedItems.Count == 0)
-            return null;
+            return (null, endedOnGold);
 
         // 2. Có item khớp -> kiểm tra ngay Thùng đồ -> Bảng của chính tài khoản này (CacheRequest + Early-Stop)
         var neededIds = matchedItems.Select(x => x.ItemId).ToHashSet(StringComparer.Ordinal);
@@ -4268,7 +4297,7 @@ public static class UiAutomationHelper
             onEntryFound?.Invoke(entry);
         }
 
-        return null;
+        return (null, false);
     }
 
     /// <summary>
@@ -6307,6 +6336,423 @@ public static class UiAutomationHelper
             .ToList();
 
         return new AutoScheduleSubTabSnapshot(tabIndex, tabTitle, snapshots, notes, null);
+    }
+
+    #endregion
+
+    #region Premium (Giả lập tương tác quét & đồng bộ hàng loạt trên tab Premium / Đặc biệt)
+
+    private sealed record PremiumContainerContext(
+        AutomationElement Container,
+        Rect ContainerBounds,
+        double ContentMinY,
+        bool HasSubTabs,
+        List<(AutomationElement Element, string DisplayTitle, string NormalizedTitle)> SubTabs);
+
+    private static async Task<(bool Ok, string? Error)> OpenPremiumTabOnWindowAsync(
+        IntPtr hwnd,
+        CancellationToken ct)
+    {
+        var (ok, _, err) = await SelectTabOrClickAsync(hwnd, "Premium", ct);
+        if (ok)
+            return (true, null);
+
+        var (okOld, _, errOld) = await SelectTabOrClickAsync(hwnd, "Đặc biệt", ct);
+        if (okOld)
+            return (true, null);
+
+        return (false, err ?? errOld ?? "Không tìm thấy tab 'Premium' (hoặc 'Đặc biệt').");
+    }
+
+    private static PremiumContainerContext? LocatePremiumContainer(IntPtr windowHwnd)
+    {
+        try
+        {
+            AutomationElement? root = AutomationElement.FromHandle(windowHwnd);
+            if (root is null)
+                return null;
+
+            Rect mainPremiumRect = Rect.Empty;
+            AutomationElement? mainPremiumTab = null;
+
+            var allTabs = root.FindAll(
+                TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+
+            foreach (AutomationElement tab in allTabs)
+            {
+                try
+                {
+                    if (tab.Current.IsOffscreen || tab.Current.BoundingRectangle.IsEmpty)
+                        continue;
+
+                    string norm = ProcessWindowScanner.NormalizeControlText(ExtractDisplayName(tab));
+                    if (norm.Equals("Premium", StringComparison.OrdinalIgnoreCase) ||
+                        norm.Equals("Đặc biệt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        mainPremiumTab = tab;
+                        mainPremiumRect = tab.Current.BoundingRectangle;
+                        break;
+                    }
+                }
+                catch { }
+            }
+
+            double minSubTabTop = mainPremiumRect.IsEmpty ? 0 : mainPremiumRect.Bottom - 4;
+            var candidateSubTabs = new List<(AutomationElement El, string Disp, string Norm, Rect Bounds)>();
+            AutomationElement? firstSubTab = null;
+
+            foreach (AutomationElement tab in allTabs)
+            {
+                try
+                {
+                    Rect r = tab.Current.BoundingRectangle;
+                    if (r.IsEmpty || r.Width <= 0 || r.Height <= 0 || tab.Current.IsOffscreen)
+                        continue;
+
+                    string disp = ExtractDisplayName(tab).Trim();
+                    string norm = ProcessWindowScanner.NormalizeControlText(disp);
+                    if (string.IsNullOrWhiteSpace(norm) ||
+                        norm.Equals("Premium", StringComparison.OrdinalIgnoreCase) ||
+                        norm.Equals("Đặc biệt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    if (!mainPremiumRect.IsEmpty && r.Top >= minSubTabTop)
+                    {
+                        firstSubTab ??= tab;
+                        candidateSubTabs.Add((tab, disp, norm, r));
+                    }
+                }
+                catch { }
+            }
+
+            if (firstSubTab is not null)
+            {
+                AutomationElement? subTabContainer = TreeWalker.ControlViewWalker.GetParent(firstSubTab);
+                while (subTabContainer is not null && subTabContainer.Current.ControlType != ControlType.Tab)
+                    subTabContainer = TreeWalker.ControlViewWalker.GetParent(subTabContainer);
+
+                if (subTabContainer is not null)
+                {
+                    Rect containerRc = subTabContainer.Current.BoundingRectangle;
+                    var directSubTabs = new List<(AutomationElement Element, string DisplayTitle, string NormalizedTitle, double Left, double Bottom)>();
+
+                    var directTabItems = subTabContainer.FindAll(
+                        TreeScope.Children,
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.TabItem));
+
+                    foreach (AutomationElement ti in directTabItems)
+                    {
+                        try
+                        {
+                            Rect r = ti.Current.BoundingRectangle;
+                            if (r.IsEmpty || r.Width <= 0 || r.Height <= 0)
+                                continue;
+
+                            string disp = ExtractDisplayName(ti).Trim();
+                            string norm = ProcessWindowScanner.NormalizeControlText(disp);
+                            if (string.IsNullOrWhiteSpace(norm))
+                                continue;
+
+                            directSubTabs.Add((ti, disp, norm, r.Left, r.Bottom));
+                        }
+                        catch { }
+                    }
+
+                    if (directSubTabs.Count == 0 && candidateSubTabs.Count > 0)
+                    {
+                        foreach (var c in candidateSubTabs)
+                            directSubTabs.Add((c.El, c.Disp, c.Norm, c.Bounds.Left, c.Bounds.Bottom));
+                    }
+
+                    if (directSubTabs.Count > 0)
+                    {
+                        directSubTabs.Sort((a, b) => a.Left.CompareTo(b.Left));
+                        double contentMinY = directSubTabs.Max(x => x.Bottom) + 2;
+                        var ordered = directSubTabs.Select(x => (x.Element, x.DisplayTitle, x.NormalizedTitle)).ToList();
+                        return new PremiumContainerContext(subTabContainer, containerRc, contentMinY, true, ordered);
+                    }
+                }
+            }
+
+            // Không có sub-tab con -> lấy trực tiếp vùng nội dung của tab Premium bên dưới hàng tab trên cùng
+            AutomationElement? outerTabContainer = mainPremiumTab is not null
+                ? TreeWalker.ControlViewWalker.GetParent(mainPremiumTab)
+                : null;
+            while (outerTabContainer is not null && outerTabContainer.Current.ControlType != ControlType.Tab)
+                outerTabContainer = TreeWalker.ControlViewWalker.GetParent(outerTabContainer);
+
+            AutomationElement contentRoot = outerTabContainer ?? root;
+            Rect contentRc = contentRoot.Current.BoundingRectangle;
+            double directMinY = !mainPremiumRect.IsEmpty
+                ? mainPremiumRect.Bottom + 4
+                : contentRc.Top + 36;
+
+            return new PremiumContainerContext(contentRoot, contentRc, directMinY, false, []);
+        }
+        catch (Exception ex)
+        {
+            DebugLogger.Error($"LocatePremiumContainer lỗi: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Quét toàn bộ giao diện bên trong tab "Premium" (bao gồm tất cả sub-tab nếu có, hoặc nội dung trực tiếp)
+    /// của tiến trình mẫu để tái tạo giao diện giả lập tương tác hàng loạt.
+    /// </summary>
+    public static async Task<AutoScheduleFullSnapshot> ScanPremiumSnapshotAsync(
+        IntPtr masterHwnd,
+        CancellationToken ct)
+    {
+        if (!User32.IsWindow(masterHwnd))
+            return new AutoScheduleFullSnapshot(false, [], "Cửa sổ tiến trình mẫu không còn tồn tại.");
+
+        if (User32.IsIconic(masterHwnd))
+        {
+            User32.RestoreWindowSilentlyBelow(masterHwnd, WindowController.BotManagerAnchorHwnd);
+            await Task.Delay(110, ct);
+        }
+
+        var (openOk, openErr) = await OpenPremiumTabOnWindowAsync(masterHwnd, ct);
+        if (!openOk)
+            return new AutoScheduleFullSnapshot(false, [], openErr ?? "Không mở được tab 'Premium'.");
+
+        await Task.Delay(160, ct);
+
+        var ctx = await Task.Run(() => LocatePremiumContainer(masterHwnd), ct);
+        if (ctx is null)
+            return new AutoScheduleFullSnapshot(false, [], "Không đọc được vùng nội dung trong tab 'Premium'.");
+
+        var scannedTabs = new List<AutoScheduleSubTabSnapshot>();
+
+        if (!ctx.HasSubTabs || ctx.SubTabs.Count == 0)
+        {
+            var directSnap = await Task.Run(() =>
+                ReadSubTabControlsSnapshot(ctx.Container, ctx.ContainerBounds, ctx.ContentMinY, 0, "Premium"), ct);
+            scannedTabs.Add(directSnap);
+            return new AutoScheduleFullSnapshot(true, scannedTabs, null);
+        }
+
+        for (int i = 0; i < ctx.SubTabs.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var sub = ctx.SubTabs[i];
+
+            var (selOk, _, selErr) = await SelectTabElementAsync(masterHwnd, sub.Element, sub.NormalizedTitle, ct);
+            if (!selOk)
+            {
+                scannedTabs.Add(new AutoScheduleSubTabSnapshot(i, sub.DisplayTitle, [], [], selErr ?? "Không chuyển được sub-tab."));
+                continue;
+            }
+
+            await Task.Delay(120, ct);
+
+            var tabSnap = await Task.Run(() =>
+            {
+                var fresh = LocatePremiumContainer(masterHwnd);
+                Rect rc = fresh?.ContainerBounds ?? ctx.ContainerBounds;
+                double minY = fresh?.ContentMinY ?? ctx.ContentMinY;
+                AutomationElement el = fresh?.Container ?? ctx.Container;
+                return ReadSubTabControlsSnapshot(el, rc, minY, i, sub.DisplayTitle);
+            }, ct);
+
+            scannedTabs.Add(tabSnap);
+        }
+
+        try
+        {
+            await SelectTabElementAsync(masterHwnd, ctx.SubTabs[0].Element, ctx.SubTabs[0].NormalizedTitle, CancellationToken.None);
+        }
+        catch { }
+
+        return new AutoScheduleFullSnapshot(scannedTabs.Count > 0, scannedTabs, null);
+    }
+
+    /// <summary>
+    /// Đồng bộ các thao tác (bấm nút, tick checkbox, combo, ô nhập) trong giả lập "Premium" lên 1 tiến trình Alla AI.
+    /// </summary>
+    public static async Task<AutoScheduleSyncWindowResult> SyncPremiumOnWindowAsync(
+        IntPtr mainHwnd,
+        uint pid,
+        IReadOnlyList<AutoScheduleTabSyncSpec> tabSpecs,
+        CancellationToken ct)
+    {
+        if (!User32.IsWindow(mainHwnd))
+            return new AutoScheduleSyncWindowResult(false, 0, 0, 0, "Cửa sổ không còn tồn tại.");
+
+        if (User32.IsIconic(mainHwnd))
+        {
+            User32.RestoreWindowSilentlyBelow(mainHwnd, WindowController.BotManagerAnchorHwnd);
+            await Task.Delay(110, ct);
+        }
+
+        SweepExistingConfirmOrOkDialogs(pid);
+
+        var (openOk, openErr) = await OpenPremiumTabOnWindowAsync(mainHwnd, ct);
+        if (!openOk)
+            return new AutoScheduleSyncWindowResult(false, 0, 0, 0, openErr ?? "Không mở được tab 'Premium'.");
+
+        await Task.Delay(140, ct);
+
+        var ctx = await Task.Run(() => LocatePremiumContainer(mainHwnd), ct);
+        if (ctx is null)
+            return new AutoScheduleSyncWindowResult(false, 0, 0, 0, "Không tìm thấy vùng điều khiển 'Premium'.");
+
+        int applied = 0;
+        int mismatches = 0;
+        bool touchedSettings = false;
+
+        foreach (var tabSpec in tabSpecs)
+        {
+            ct.ThrowIfCancellationRequested();
+
+            if (ctx.HasSubTabs && ctx.SubTabs.Count > 0)
+            {
+                string wantNorm = ProcessWindowScanner.NormalizeControlText(tabSpec.TabTitle);
+                (AutomationElement Element, string DisplayTitle, string NormalizedTitle)? matchedSub = null;
+
+                foreach (var sub in ctx.SubTabs)
+                {
+                    if (sub.NormalizedTitle.Equals(wantNorm, StringComparison.OrdinalIgnoreCase) ||
+                        sub.DisplayTitle.Equals(tabSpec.TabTitle, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchedSub = sub;
+                        break;
+                    }
+                }
+
+                if (matchedSub is null)
+                {
+                    foreach (var sub in ctx.SubTabs)
+                    {
+                        if (sub.NormalizedTitle.Contains(wantNorm, StringComparison.OrdinalIgnoreCase) ||
+                            wantNorm.Contains(sub.NormalizedTitle, StringComparison.OrdinalIgnoreCase))
+                        {
+                            matchedSub = sub;
+                            break;
+                        }
+                    }
+                }
+
+                if (matchedSub is null)
+                {
+                    mismatches++;
+                    DebugLogger.Warn($"[Premium] PID={pid}: Không tìm thấy sub-tab '{tabSpec.TabTitle}'.");
+                    continue;
+                }
+
+                var (selOk, _, _) = await SelectTabElementAsync(mainHwnd, matchedSub.Value.Element, matchedSub.Value.NormalizedTitle, ct);
+                if (!selOk)
+                {
+                    mismatches++;
+                    continue;
+                }
+
+                await Task.Delay(110, ct);
+            }
+
+            var settingActions = tabSpec.Actions.Where(a => a.Kind != AutoScheduleControlKind.Button).ToList();
+            var buttonActions = tabSpec.Actions.Where(a => a.Kind == AutoScheduleControlKind.Button && a.TriggerButton).ToList();
+
+            if (settingActions.Count > 0)
+            {
+                touchedSettings = true;
+                var liveElements = await Task.Run(() =>
+                {
+                    var fresh = LocatePremiumContainer(mainHwnd);
+                    Rect rc = fresh?.ContainerBounds ?? ctx.ContainerBounds;
+                    double minY = fresh?.ContentMinY ?? ctx.ContentMinY;
+                    AutomationElement el = fresh?.Container ?? ctx.Container;
+                    return CollectLiveSubTabElements(el, rc, minY);
+                }, ct);
+
+                foreach (var act in settingActions)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var matchedEl = MatchLiveScheduleElement(liveElements, act);
+                    if (matchedEl is null)
+                    {
+                        mismatches++;
+                        DebugLogger.Debug($"[Premium] PID={pid} [{tabSpec.TabTitle}]: Không khớp control {act.Kind} '{act.DisplayText}' (#{act.OrdinalWithinKind}).");
+                        continue;
+                    }
+
+                    bool ok = await ApplySingleScheduleControlAsync(mainHwnd, matchedEl, act, ct);
+                    if (ok)
+                        applied++;
+                    else
+                        mismatches++;
+                }
+            }
+
+            foreach (var btnAct in buttonActions)
+            {
+                ct.ThrowIfCancellationRequested();
+                var liveElements = await Task.Run(() =>
+                {
+                    var fresh = LocatePremiumContainer(mainHwnd);
+                    Rect rc = fresh?.ContainerBounds ?? ctx.ContainerBounds;
+                    double minY = fresh?.ContentMinY ?? ctx.ContentMinY;
+                    AutomationElement el = fresh?.Container ?? ctx.Container;
+                    return CollectLiveSubTabElements(el, rc, minY);
+                }, ct);
+
+                var btnEl = MatchLiveScheduleElement(liveElements, btnAct);
+                if (btnEl is null)
+                {
+                    var fallbackBtn = await Task.Run(() => FindBestButton(mainHwnd, btnAct.DisplayText, out _), ct);
+                    if (fallbackBtn is null)
+                    {
+                        mismatches++;
+                        continue;
+                    }
+
+                    var (fbOk, _, _) = await ActivateButtonAsync(mainHwnd, fallbackBtn, ControlClickMethod.UiAutomationInvoke, fireAndForgetForModalDialog: true, ct);
+                    if (fbOk)
+                    {
+                        applied++;
+                        await TryAutoConfirmDialogsAsync(pid, initialWaitMs: 350, ct);
+                    }
+                    else
+                    {
+                        mismatches++;
+                    }
+                    continue;
+                }
+
+                Rect btnRc = Rect.Empty;
+                try { btnRc = btnEl.Current.BoundingRectangle; } catch { }
+                var match = new UiaButtonMatch(
+                    btnEl,
+                    btnAct.DisplayText,
+                    btnAct.NormalizedText,
+                    btnAct.AutomationId,
+                    IsEnabled: true,
+                    IsOffscreen: false,
+                    btnRc,
+                    SupportsInvoke: true,
+                    SupportsToggle: false);
+
+                var (clkOk, _, _) = await ActivateButtonAsync(mainHwnd, match, ControlClickMethod.UiAutomationInvoke, fireAndForgetForModalDialog: true, ct);
+                if (clkOk)
+                {
+                    applied++;
+                    await TryAutoConfirmDialogsAsync(pid, initialWaitMs: 350, ct);
+                }
+                else
+                {
+                    mismatches++;
+                }
+            }
+        }
+
+        if (touchedSettings)
+            await QuickSaveF2WindowAsync(mainHwnd, pid, ct);
+
+        return new AutoScheduleSyncWindowResult(applied > 0 || mismatches == 0, 1, applied, mismatches, null);
     }
 
     #endregion

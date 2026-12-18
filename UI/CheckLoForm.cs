@@ -84,8 +84,8 @@ public sealed class CheckLoForm : Form
     private TextBox _txtItemIds = null!;
     private Button _btnSaveIds = null!;
     private Label _lblIdCount = null!;
-    private CheckBox _chkScanSkillAndSeal = null!;
-    private CheckBox _chkScanEquipment = null!;
+    private RadioButton _radScanSkillAndSeal = null!;
+    private RadioButton _radScanEquipment = null!;
     private CheckBox _chkScanSubAccounts = null!;
 
     private ModernDataGridView _gridResults = null!;
@@ -128,7 +128,7 @@ public sealed class CheckLoForm : Form
         BackColor = ThemeColors.PageBackground;
         ForeColor = ThemeColors.TextPrimary;
         Font = new Font("Segoe UI", 9f);
-        Icon = SystemIcons.Application;
+        Icon = AppIconHelper.AppIcon;
     }
 
     private void BuildLayout()
@@ -304,7 +304,8 @@ public sealed class CheckLoForm : Form
         metaRow.Controls.Add(_lblIdCount);
         metaRow.Controls.Add(_chkScanSubAccounts);
 
-        // Hàng 4: Chọn loại lò cần Check ("Lò Bí cấp - Kim tỏa" mặc định bật | "Lò Trang bị" giá 1.340)
+        // Hàng 4: Chỉ chọn 1 trong 2 chế độ quét để tăng tốc và tránh xung đột:
+        // (1) Lò Bí cấp - Kim tỏa  HOẶC  (2) Lò Trang bị (giá 1.340)
         var furnaceTypeRow = new FlowLayoutPanel
         {
             Dock = DockStyle.Top,
@@ -317,38 +318,52 @@ public sealed class CheckLoForm : Form
 
         var lblFurnaceMode = new Label
         {
-            Text = "Loại lò quét:",
+            Text = "Chế độ quét (chọn 1):",
             AutoSize = true,
             ForeColor = ThemeColors.TextSecondary,
             Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
             Margin = new Padding(0, 4, 8, 0)
         };
 
-        _chkScanSkillAndSeal = new CheckBox
+        _radScanSkillAndSeal = new RadioButton
         {
-            Text = "Lò Bí cấp - Kim tỏa",
+            Text = "1. Lò Bí cấp - Kim tỏa",
             Checked = true,
             AutoSize = true,
             ForeColor = ThemeColors.PrimaryDark,
             Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
-            Margin = new Padding(0, 2, 14, 0)
+            Margin = new Padding(0, 2, 16, 0)
         };
-        _chkScanSkillAndSeal.CheckedChanged += (_, _) => ResetToCheckMode();
-
-        _chkScanEquipment = new CheckBox
+        _radScanSkillAndSeal.CheckedChanged += (_, _) =>
         {
-            Text = "Lò Trang bị (giá 1.340)",
+            if (_radScanSkillAndSeal.Checked)
+            {
+                ResetToCheckMode();
+                UpdateParsedIdCountLabel();
+            }
+        };
+
+        _radScanEquipment = new RadioButton
+        {
+            Text = "2. Lò Trang bị (giá 1.340)",
             Checked = false,
             AutoSize = true,
             ForeColor = ThemeColors.PrimaryDark,
             Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
             Margin = new Padding(0, 2, 0, 0)
         };
-        _chkScanEquipment.CheckedChanged += (_, _) => ResetToCheckMode();
+        _radScanEquipment.CheckedChanged += (_, _) =>
+        {
+            if (_radScanEquipment.Checked)
+            {
+                ResetToCheckMode();
+                UpdateParsedIdCountLabel();
+            }
+        };
 
         furnaceTypeRow.Controls.Add(lblFurnaceMode);
-        furnaceTypeRow.Controls.Add(_chkScanSkillAndSeal);
-        furnaceTypeRow.Controls.Add(_chkScanEquipment);
+        furnaceTypeRow.Controls.Add(_radScanSkillAndSeal);
+        furnaceTypeRow.Controls.Add(_radScanEquipment);
 
         cfgLayout.Controls.Add(fileRow, 0, 0);
         cfgLayout.Controls.Add(idsRow, 0, 1);
@@ -657,6 +672,13 @@ public sealed class CheckLoForm : Form
     private void UpdateParsedIdCountLabel()
     {
         var (ordered, _) = ItemCheckerConfigService.ParseItemIds(_txtItemIds.Text);
+        if (_radScanEquipment is not null && _radScanEquipment.Checked)
+        {
+            _lblIdCount.Text = "Chế độ Lò Trang bị: tự động quét trang bị giá 1.340 (không cần file ID)";
+            _lblIdCount.ForeColor = ThemeColors.PrimaryDark;
+            return;
+        }
+
         _lblIdCount.Text = $"Chọn file danh sách item cách nhau bằng dấu phẩy ({ordered.Count} ID)";
         _lblIdCount.ForeColor = ordered.Count > 0 ? ThemeColors.PrimaryDark : ThemeColors.Danger;
     }
@@ -805,19 +827,11 @@ public sealed class CheckLoForm : Form
     /// </summary>
     private async Task RunCheckScanAsync()
     {
-        if (!_chkScanSkillAndSeal.Checked && !_chkScanEquipment.Checked)
-        {
-            MessageBox.Show(
-                this,
-                "Hãy chọn ít nhất 1 loại lò cần quét ('Lò Bí cấp - Kim tỏa' hoặc 'Lò Trang bị').",
-                "Chưa chọn loại lò",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
-            return;
-        }
+        bool scanSkillAndSeal = _radScanSkillAndSeal.Checked;
+        bool scanEquipment = _radScanEquipment.Checked;
 
         HashSet<string> idSet;
-        if (_chkScanSkillAndSeal.Checked)
+        if (scanSkillAndSeal)
         {
             var parsed = PrepareItemIdSet();
             if (parsed is null)
@@ -826,13 +840,13 @@ public sealed class CheckLoForm : Form
         }
         else
         {
-            // Chỉ quét Lò Trang bị (giá 1.340) -> không bắt buộc danh sách ID trong file .ini
+            // Chế độ Lò Trang bị (giá 1.340) -> không cần danh sách ID từ file .ini
             idSet = new HashSet<string>(StringComparer.Ordinal);
         }
 
         var scanOptions = new FurnaceScanOptions(
-            ScanSkillAndSealFurnace: _chkScanSkillAndSeal.Checked,
-            ScanEquipmentFurnace: _chkScanEquipment.Checked,
+            ScanSkillAndSealFurnace: scanSkillAndSeal,
+            ScanEquipmentFurnace: scanEquipment,
             TargetEquipmentPriceDigits: "1340",
             BypassEquipmentPriceFilter: false);
 
@@ -852,51 +866,80 @@ public sealed class CheckLoForm : Form
         IntPtr anchorHwnd = Owner is { IsDisposed: false, IsHandleCreated: true } ? Owner.Handle : Handle;
         int totalAccountsScanned = 0;
         int errorProcesses = 0;
+        int finishedProcesses = 0;
         bool completedNormally = false;
         var swTotal = Stopwatch.StartNew();
 
-        DebugLogger.Info($"=== Bắt đầu Check Lò siêu tốc trên {_targets.Count} tiến trình ({idSet.Count} ID, BiCapKimToa={scanOptions.ScanSkillAndSealFurnace}, TrangBi1340={scanOptions.ScanEquipmentFurnace}, SubAccounts={scanSubs}) ===");
+        string modeLabel = scanEquipment ? "Lò Trang bị (1.340)" : "Lò Bí cấp - Kim tỏa";
+        DebugLogger.Info($"=== Bắt đầu Check Lò siêu tốc [{modeLabel}] trên {_targets.Count} tiến trình ({idSet.Count} ID, SubAccounts={scanSubs}) ===");
+        SetLocalStatus($"[Check - {modeLabel}] Đang quét song song {_targets.Count} tiến trình...", ThemeColors.Primary);
+        _onMainStatus($"[Check Lò] Đang quét nhanh {modeLabel} trên {_targets.Count} tiến trình...", ThemeColors.Primary);
 
         try
         {
+            // Quét song song tối đa 4 tiến trình độc lập cùng lúc (chỉ đọc UIA nền, không chiếm chuột) để tăng tốc gấp 3-4 lần
+            using var gate = new SemaphoreSlim(Math.Min(4, Math.Max(1, _targets.Count)));
+            var tasks = new List<Task>(_targets.Count);
+
             for (int i = 0; i < _targets.Count; i++)
             {
-                ct.ThrowIfCancellationRequested();
                 var target = _targets[i];
-                _progressBar.Value = i;
-
                 string procDisplay = string.IsNullOrWhiteSpace(target.Title)
                     ? $"PID {target.ProcessId}"
                     : target.Title;
 
-                SetLocalStatus($"[Check] [{i + 1}/{_targets.Count}] {procDisplay}...", ThemeColors.Primary);
-                _onMainStatus($"[Check Lò] [{i + 1}/{_targets.Count}] {procDisplay}...", ThemeColors.Primary);
-
-                var res = await UiAutomationHelper.CheckFurnaceWithInventoryFirstOnWindowAsync(
-                    target.Hwnd,
-                    target.ProcessId,
-                    procDisplay,
-                    idSet,
-                    scanOptions,
-                    scanSubs,
-                    anchorHwnd,
-                    onEntryFound: entry => RecordCheckResultThreadSafe(entry),
-                    onProgressText: msg => SetLocalStatusThreadSafe($"[Check] [{i + 1}/{_targets.Count}] {msg}", ThemeColors.Primary),
-                    ct);
-
-                totalAccountsScanned += res.AccountsScanned;
-                if (!res.Success && !string.IsNullOrWhiteSpace(res.Error))
+                tasks.Add(Task.Run(async () =>
                 {
-                    errorProcesses++;
-                    DebugLogger.Warn($"[Check Lò] PID={target.ProcessId} ({procDisplay}): {res.Error}");
-                }
+                    await gate.WaitAsync(ct);
+                    try
+                    {
+                        ct.ThrowIfCancellationRequested();
 
-                _progressBar.Value = i + 1;
+                        var res = await UiAutomationHelper.CheckFurnaceWithInventoryFirstOnWindowAsync(
+                            target.Hwnd,
+                            target.ProcessId,
+                            procDisplay,
+                            idSet,
+                            scanOptions,
+                            scanSubs,
+                            anchorHwnd,
+                            onEntryFound: entry => RecordCheckResultThreadSafe(entry),
+                            onProgressText: msg =>
+                            {
+                                int doneNow = Volatile.Read(ref finishedProcesses);
+                                SetLocalStatusThreadSafe($"[Check {doneNow}/{_targets.Count}] {msg}", ThemeColors.Primary);
+                            },
+                            ct);
 
-                // Delay rất ngắn (50ms) vì chỉ đọc UIA chạy ngầm
-                if (i < _targets.Count - 1)
-                    await Task.Delay(50, ct);
+                        Interlocked.Add(ref totalAccountsScanned, res.AccountsScanned);
+                        if (!res.Success && !string.IsNullOrWhiteSpace(res.Error))
+                        {
+                            Interlocked.Increment(ref errorProcesses);
+                            DebugLogger.Warn($"[Check Lò] PID={target.ProcessId} ({procDisplay}): {res.Error}");
+                        }
+
+                        int doneCount = Interlocked.Increment(ref finishedProcesses);
+                        if (!IsDisposed)
+                        {
+                            try
+                            {
+                                BeginInvoke(() =>
+                                {
+                                    if (!IsDisposed)
+                                        _progressBar.Value = Math.Min(doneCount, _progressBar.Maximum);
+                                });
+                            }
+                            catch { }
+                        }
+                    }
+                    finally
+                    {
+                        gate.Release();
+                    }
+                }, ct));
             }
+
+            await Task.WhenAll(tasks);
 
             completedNormally = true;
 
@@ -906,8 +949,8 @@ public sealed class CheckLoForm : Form
             string elapsed = $"{swTotal.Elapsed.TotalSeconds:0.0}s";
 
             string summary = totalFound == 0
-                ? $"Quét xong {_targets.Count} tiến trình ({totalAccountsScanned} acc) trong {elapsed}: Không có item khớp."
-                : $"Quét xong ({elapsed}): Chưa có trong thùng {notInBag} | Đã có trong thùng {inBag}. Tick chọn rồi bấm 'Mua ngay'!";
+                ? $"Quét xong {modeLabel} — {_targets.Count} tiến trình ({totalAccountsScanned} acc) trong {elapsed}: Không có item khớp."
+                : $"Quét xong {modeLabel} ({elapsed}): Chưa có trong thùng {notInBag} | Đã có trong thùng {inBag}. Tick chọn rồi bấm 'Mua ngay'!";
 
             if (errorProcesses > 0)
                 summary += $" ({errorProcesses} cảnh báo)";
@@ -1402,8 +1445,8 @@ public sealed class CheckLoForm : Form
         _btnSaveAsIni.Enabled = !executing;
         _btnSaveIds.Enabled = !executing;
         _txtItemIds.ReadOnly = executing;
-        _chkScanSkillAndSeal.Enabled = !executing;
-        _chkScanEquipment.Enabled = !executing;
+        _radScanSkillAndSeal.Enabled = !executing;
+        _radScanEquipment.Enabled = !executing;
         _chkScanSubAccounts.Enabled = !executing;
         _gridResults.Columns["ColSelect"].ReadOnly = executing;
         bool hasSelectable = !executing && _buyableEntries.Count > 0;

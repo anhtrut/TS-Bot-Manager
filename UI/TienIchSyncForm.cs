@@ -53,7 +53,7 @@ public sealed class TienIchSyncForm : Form
         BackColor = ThemeColors.PageBackground;
         ForeColor = ThemeColors.TextPrimary;
         Font = new Font("Segoe UI", 9f);
-        Icon = SystemIcons.Application;
+        Icon = AppIconHelper.AppIcon;
     }
 
     private void BuildLayout()

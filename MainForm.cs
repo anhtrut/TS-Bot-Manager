@@ -243,7 +243,7 @@ public sealed class MainForm : Form
         Font = new Font("Segoe UI", 9.25f);
         BackColor = ThemeColors.PageBackground;
         ForeColor = ThemeColors.TextPrimary;
-        Icon = SystemIcons.Application;
+        Icon = AppIconHelper.AppIcon;
         AutoScroll = false;
     }
 
@@ -1509,7 +1509,7 @@ public sealed class MainForm : Form
         _btnAllaStartTrain.Click += async (_, _) => await ClickAllaButtonSequentiallyAsync("Chạy Train");
         _btnAllaStopTrain.Click += async (_, _) => await ClickAllaButtonSequentiallyAsync("Dừng Train");
         _btnAllaLoadConfig.Click += async (_, _) => await ExecuteConfigBankLoadAsync();
-        _btnAllaSpecial.Click += async (_, _) => await ExecuteSpecialSequenceAsync();
+        _btnAllaSpecial.Click += (_, _) => OpenPremiumSyncDialog();
         _btnAllaAllMenu.Click += (_, _) => OpenAllMenuSyncDialog();
         _btnAllaFlow.Click += (_, _) => OpenFlowSyncDialog();
         _btnAllaTienIch.Click += (_, _) => OpenTienIchSyncDialog();
@@ -3960,6 +3960,28 @@ public sealed class MainForm : Form
         }
 
         return (cleanProcesses, totalStepErrors);
+    }
+
+    private void OpenPremiumSyncDialog()
+    {
+        if (!EnsureControllingActive())
+            return;
+
+        var targets = GetControlledWindows();
+        if (targets.Count == 0)
+        {
+            SetStatus("Hãy tick chọn ít nhất 1 cửa sổ Alla AI để mở 'Premium'.", ThemeColors.Warning);
+            return;
+        }
+
+        _mirrorService.StopActiveSession(silent: true);
+
+        using var dlg = new PremiumSyncForm(
+            targets,
+            () => (int)_numWindowDelayMs.Value,
+            (msg, col) => SetStatus(msg, col));
+
+        dlg.ShowDialog(this);
     }
 
     private async Task ExecuteSpecialSequenceAsync()
