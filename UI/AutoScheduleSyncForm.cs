@@ -120,7 +120,7 @@ public sealed class AutoScheduleSyncForm : Form
         };
 
         // Lựa chọn phụ: luôn TẮT theo mặc định
-        _chkApplySubAccounts = new CheckBox
+        _chkApplySubAccounts = new SignalCheckBox
         {
             Text = "Áp dụng cho các tài khoản phụ trong team",
             Checked = false,
@@ -254,7 +254,7 @@ public sealed class AutoScheduleSyncForm : Form
         {
             Dock = DockStyle.Top,
             Height = 28,
-            BackColor = Color.FromArgb(248, 250, 252),
+            BackColor = ThemeColors.SecondaryBtnBg,
             Padding = new Padding(8, 3, 8, 3)
         };
         topIncludeStrip.Paint += (_, e) =>
@@ -263,7 +263,7 @@ public sealed class AutoScheduleSyncForm : Form
             e.Graphics.DrawLine(pen, 0, topIncludeStrip.Height - 1, topIncludeStrip.Width, topIncludeStrip.Height - 1);
         };
 
-        var chkInclude = new CheckBox
+        var chkInclude = new SignalCheckBox
         {
             Text = $"Đồng bộ tab '{tabSnap.TabTitle}'",
             Checked = false,
@@ -337,7 +337,7 @@ public sealed class AutoScheduleSyncForm : Form
                 {
                     case AutoScheduleControlKind.CheckBox:
                     {
-                        var cb = new CheckBox
+                        var cb = new SignalCheckBox
                         {
                             Text = string.IsNullOrWhiteSpace(ctrlSnap.DisplayText)
                                 ? ctrlSnap.PrefixLabel

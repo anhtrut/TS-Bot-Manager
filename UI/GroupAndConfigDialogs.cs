@@ -86,7 +86,7 @@ public sealed class CreateProcessGroupForm : Form
         {
             Dock = DockStyle.Fill
         };
-        _grid.Columns.Add(new DataGridViewCheckBoxColumn
+        _grid.Columns.Add(new SignalGridCheckBoxColumn
         {
             Name = "ColCheck",
             HeaderText = "Chọn",
@@ -341,7 +341,7 @@ public sealed class ConfigFilePickerForm : Form
         {
             Dock = DockStyle.Fill,
             ReadOnly = true,
-            BackColor = Color.FromArgb(248, 250, 252),
+            BackColor = ThemeColors.SecondaryBtnBg,
             Text = SelectedFolder,
             Margin = new Padding(2, 2, 6, 0)
         };
@@ -428,7 +428,7 @@ public sealed class ConfigFilePickerForm : Form
         {
             Dock = DockStyle.Fill
         };
-        _grid.Columns.Add(new DataGridViewCheckBoxColumn
+        _grid.Columns.Add(new SignalGridCheckBoxColumn
         {
             Name = "ColPick",
             HeaderText = "Nạp",

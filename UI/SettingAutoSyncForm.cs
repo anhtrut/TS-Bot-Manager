@@ -87,7 +87,7 @@ public sealed class TriColorSettingCheckBox : Control
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
         // Nền hover nhẹ
-        Color bg = _hovered ? Color.FromArgb(241, 245, 249) : BackColor;
+        Color bg = _hovered ? ThemeColors.SecondaryBtnHover : BackColor;
         using (var bgBrush = new SolidBrush(bg))
             g.FillRectangle(bgBrush, ClientRectangle);
 
@@ -97,17 +97,17 @@ public sealed class TriColorSettingCheckBox : Control
         int boxY = (Height - boxSize) / 2;
         var boxRect = new Rectangle(boxX, boxY, boxSize, boxSize);
 
-        Color blueFill = ThemeColors.Primary;
+        Color signalFill = ThemeColors.Accent;
         Color redFill = ThemeColors.Danger;
 
         switch (_state)
         {
             case SettingCheckState.CheckedNormal:
-                using (var fill = new SolidBrush(blueFill))
+                using (var fill = new SolidBrush(signalFill))
                     g.FillRectangle(fill, boxRect);
-                using (var pen = new Pen(blueFill, 1.2f))
+                using (var pen = new Pen(signalFill, 1.2f))
                     g.DrawRectangle(pen, boxRect);
-                DrawCheckMark(g, boxRect, Color.White);
+                DrawCheckMark(g, boxRect, ThemeColors.TextPrimary);
                 break;
 
             case SettingCheckState.CheckedShift:
@@ -130,7 +130,7 @@ public sealed class TriColorSettingCheckBox : Control
             default: // UncheckedNormal
                 using (var fill = new SolidBrush(Color.White))
                     g.FillRectangle(fill, boxRect);
-                using (var pen = new Pen(Color.FromArgb(148, 163, 184), 1.2f))
+                using (var pen = new Pen(ThemeColors.Border, 1.2f))
                     g.DrawRectangle(pen, boxRect);
                 break;
         }
@@ -290,7 +290,7 @@ public sealed class SettingAutoSyncForm : Form
             Multiline = true,
             ReadOnly = true,
             ScrollBars = ScrollBars.Vertical,
-            BackColor = Color.FromArgb(248, 250, 252),
+            BackColor = ThemeColors.SecondaryBtnBg,
             ForeColor = ThemeColors.TextPrimary,
             Font = new Font("Consolas", 8.5f),
             BorderStyle = BorderStyle.FixedSingle
@@ -358,7 +358,7 @@ public sealed class SettingAutoSyncForm : Form
         _btnClearAll.Margin = new Padding(0, 0, 10, 0);
         _btnClearAll.Click += (_, _) => ClearAllCheckBoxes();
 
-        _chkSyncSubAccounts = new CheckBox
+        _chkSyncSubAccounts = new SignalCheckBox
         {
             Text = "Đồng bộ cả tài khoản phụ",
             Checked = false,
@@ -368,7 +368,7 @@ public sealed class SettingAutoSyncForm : Form
             Margin = new Padding(0, 5, 10, 0)
         };
 
-        _chkCloseAfterSync = new CheckBox
+        _chkCloseAfterSync = new SignalCheckBox
         {
             Text = "Tự đóng Cài đặt",
             Checked = true,
@@ -750,7 +750,7 @@ public sealed class SettingAutoSyncForm : Form
 
     private static void ApplyBoxHighlight(TextBox txt, bool changed)
     {
-        txt.BackColor = changed ? Color.FromArgb(239, 246, 255) : Color.White;
+        txt.BackColor = changed ? ThemeColors.AccentSoft : Color.White;
         txt.ForeColor = changed ? ThemeColors.PrimaryDark : ThemeColors.TextPrimary;
     }
 

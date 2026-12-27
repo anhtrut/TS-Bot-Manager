@@ -81,7 +81,7 @@ public sealed class TienIchSyncForm : Form
         {
             Text = "Chọn 1 thao tác bên dưới (click hoặc double-click) để thực hiện đồng bộ cho cả team.",
             Font = new Font("Segoe UI", 8.25f),
-            ForeColor = Color.FromArgb(219, 234, 254),
+            ForeColor = ThemeColors.AccentSoft,
             BackColor = Color.Transparent,
             AutoSize = true,
             Location = new Point(14, 27)
@@ -115,7 +115,7 @@ public sealed class TienIchSyncForm : Form
             Multiline = true,
             ReadOnly = true,
             ScrollBars = ScrollBars.Vertical,
-            BackColor = Color.FromArgb(248, 250, 252),
+            BackColor = ThemeColors.SecondaryBtnBg,
             ForeColor = ThemeColors.TextPrimary,
             Font = new Font("Consolas", 8.5f),
             BorderStyle = BorderStyle.FixedSingle
@@ -148,7 +148,7 @@ public sealed class TienIchSyncForm : Form
             Padding = new Padding(0, 4, 0, 0)
         };
 
-        _chkSyncSubAccounts = new CheckBox
+        _chkSyncSubAccounts = new SignalCheckBox
         {
             Text = "Đồng bộ cả tài khoản phụ trong team",
             Checked = true,
@@ -335,7 +335,7 @@ public sealed class TienIchSyncForm : Form
                     Dock = DockStyle.Top,
                     Height = 24,
                     ForeColor = ThemeColors.PrimaryDark,
-                    BackColor = Color.FromArgb(248, 250, 252),
+                    BackColor = ThemeColors.SecondaryBtnBg,
                     Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
                     TextAlign = ContentAlignment.MiddleLeft,
                     Padding = new Padding(8, 0, 0, 0),
@@ -388,8 +388,8 @@ public sealed class TienIchSyncForm : Form
             UseVisualStyleBackColor = false
         };
         btn.FlatAppearance.BorderSize = 1;
-        btn.FlatAppearance.BorderColor = Color.FromArgb(241, 245, 249);
-        btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(239, 246, 255);
+        btn.FlatAppearance.BorderColor = ThemeColors.SecondaryBtnHover;
+        btn.FlatAppearance.MouseOverBackColor = ThemeColors.SecondaryBtnBg;
 
         btn.Click += (_, _) => SelectMenuOption(btn, spec);
         btn.DoubleClick += async (_, _) =>
@@ -407,13 +407,13 @@ public sealed class TienIchSyncForm : Form
             _selectedItemButton.BackColor = Color.White;
             _selectedItemButton.ForeColor = ThemeColors.TextPrimary;
             _selectedItemButton.Font = new Font("Segoe UI", 8.75f, FontStyle.Regular);
-            _selectedItemButton.FlatAppearance.BorderColor = Color.FromArgb(241, 245, 249);
+            _selectedItemButton.FlatAppearance.BorderColor = ThemeColors.SecondaryBtnHover;
         }
 
         _selectedItemButton = clickedBtn;
         _selectedAction = spec;
 
-        clickedBtn.BackColor = Color.FromArgb(219, 234, 254);
+        clickedBtn.BackColor = ThemeColors.AccentSoft;
         clickedBtn.ForeColor = ThemeColors.PrimaryDark;
         clickedBtn.Font = new Font("Segoe UI", 8.75f, FontStyle.Bold);
         clickedBtn.FlatAppearance.BorderColor = ThemeColors.Primary;

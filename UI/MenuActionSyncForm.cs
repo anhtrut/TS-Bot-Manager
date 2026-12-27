@@ -110,7 +110,7 @@ public sealed class MenuActionSyncForm : Form
             Multiline = true,
             ReadOnly = true,
             ScrollBars = ScrollBars.Vertical,
-            BackColor = Color.FromArgb(248, 250, 252),
+            BackColor = ThemeColors.SecondaryBtnBg,
             ForeColor = ThemeColors.TextPrimary,
             Font = new Font("Consolas", 8.5f),
             BorderStyle = BorderStyle.FixedSingle
@@ -322,7 +322,7 @@ public sealed class MenuActionSyncForm : Form
             };
             btn.FlatAppearance.BorderSize = 1;
             btn.FlatAppearance.BorderColor = ThemeColors.Border;
-            btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(239, 246, 255);
+            btn.FlatAppearance.MouseOverBackColor = ThemeColors.SecondaryBtnBg;
 
             btn.Click += (_, _) => SelectItem(captured, btn);
             btn.DoubleClick += async (_, _) =>
@@ -353,7 +353,7 @@ public sealed class MenuActionSyncForm : Form
         _selectedItemText = itemText;
         _selectedItemButton = clickedBtn;
 
-        clickedBtn.BackColor = Color.FromArgb(219, 234, 254);
+        clickedBtn.BackColor = ThemeColors.AccentSoft;
         clickedBtn.ForeColor = ThemeColors.PrimaryDark;
         clickedBtn.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
         clickedBtn.FlatAppearance.BorderColor = ThemeColors.Primary;
@@ -411,12 +411,14 @@ public sealed class MenuActionSyncForm : Form
                 {
                     succeeded++;
                     AppendLog($"✓ [{i + 1}/{_targets.Count}] PID={target.ProcessId} ({target.Title}): OK ({method}).");
+                    DebugLogger.Info($"[{_menuButtonText}] [{i + 1}/{_targets.Count}] PID={target.ProcessId}: '{chosenItem}' OK ({method}).");
                 }
                 else
                 {
                     failed++;
                     lastErr = err ?? "Thất bại.";
                     AppendLog($"✗ [{i + 1}/{_targets.Count}] PID={target.ProcessId} ({target.Title}): {lastErr}");
+                    DebugLogger.Warn($"[{_menuButtonText}] [{i + 1}/{_targets.Count}] PID={target.ProcessId}: '{chosenItem}' lỗi: {lastErr}");
                 }
 
                 if (delayMs > 0 && i < _targets.Count - 1)

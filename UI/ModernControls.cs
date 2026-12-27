@@ -4,24 +4,34 @@ namespace BotManager.UI;
 
 public static class ThemeColors
 {
-    // 50% Trắng | 30% Xám trắng | 20% Xanh dương gradient nhẹ
-    public static readonly Color PageBackground = Color.FromArgb(243, 244, 246);      // Gray 100 (xám trắng)
-    public static readonly Color CardBackground = Color.White;                         // Trắng
-    public static readonly Color CardHeaderBg = Color.FromArgb(248, 250, 252);        // Slate 50 (xám trắng)
-    public static readonly Color Border = Color.FromArgb(226, 232, 240);              // Slate 200 (viền mảnh)
-    public static readonly Color TextPrimary = Color.FromArgb(15, 23, 42);            // Slate 900
-    public static readonly Color TextSecondary = Color.FromArgb(100, 116, 139);       // Slate 500
-    public static readonly Color Primary = Color.FromArgb(37, 99, 235);               // Blue 600
-    public static readonly Color PrimaryLight = Color.FromArgb(59, 130, 246);         // Blue 500
-    public static readonly Color PrimaryDark = Color.FromArgb(30, 64, 175);           // Blue 800
-    public static readonly Color PrimaryHover = Color.FromArgb(29, 78, 216);          // Blue 700
-    public static readonly Color Success = Color.FromArgb(37, 99, 235);               // Đồng bộ xanh dương hiện đại
-    public static readonly Color Warning = Color.FromArgb(71, 85, 105);               // Xám đậm tinh tế
-    public static readonly Color Danger = Color.FromArgb(220, 38, 38);                // Red 600 (chỉ dùng cho Hủy/Đóng)
-    public static readonly Color SecondaryBtnBg = Color.FromArgb(248, 250, 252);      // Xám trắng
-    public static readonly Color SecondaryBtnHover = Color.FromArgb(241, 245, 249);   // Slate 100
-    public static readonly Color GridAltRow = Color.FromArgb(248, 250, 252);
-    public static readonly Color GridSelect = Color.FromArgb(219, 234, 254);          // Blue 100
+    // Industrial dashboard: neutral surfaces, graphite controls and a restrained signal yellow.
+    public static readonly Color PageBackground = Color.FromArgb(239, 239, 234);
+    public static readonly Color CardBackground = Color.White;
+    public static readonly Color CardHeaderBg = Color.FromArgb(230, 230, 224);
+    public static readonly Color Border = Color.FromArgb(196, 198, 191);
+    public static readonly Color TextPrimary = Color.FromArgb(25, 27, 27);
+    public static readonly Color TextSecondary = Color.FromArgb(92, 96, 93);
+    public static readonly Color Primary = Color.FromArgb(32, 34, 35);
+    public static readonly Color PrimaryLight = Color.FromArgb(47, 50, 50);
+    public static readonly Color PrimaryDark = Color.FromArgb(20, 22, 23);
+    public static readonly Color PrimaryHover = Color.FromArgb(57, 60, 60);
+    public static readonly Color Accent = Color.FromArgb(245, 210, 27);
+    public static readonly Color AccentHover = Color.FromArgb(226, 190, 11);
+    public static readonly Color AccentSoft = Color.FromArgb(255, 245, 190);
+    public static readonly Color AccentInk = Color.FromArgb(103, 77, 0);
+    public static readonly Color HeaderTextMuted = Color.FromArgb(207, 211, 207);
+    public static readonly Color Success = Primary;
+    public static readonly Color Warning = Color.FromArgb(111, 80, 0);
+    public static readonly Color Danger = Color.FromArgb(169, 50, 43);
+    public static readonly Color SecondaryBtnBg = Color.FromArgb(248, 248, 244);
+    public static readonly Color SecondaryBtnHover = Color.FromArgb(231, 232, 226);
+    public static readonly Color GridAltRow = Color.FromArgb(246, 246, 242);
+    public static readonly Color GridSelect = AccentSoft;
+}
+
+internal static class ThemeMotion
+{
+    public static bool Enabled => !SystemInformation.HighContrast && System.Windows.SystemParameters.ClientAreaAnimation;
 }
 
 public sealed class GradientPanel : Panel
@@ -45,26 +55,34 @@ public sealed class GradientPanel : Panel
         using var brush = new LinearGradientBrush(ClientRectangle, StartColor, EndColor, LinearGradientMode.Horizontal);
         e.Graphics.FillRectangle(brush, ClientRectangle);
     }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        using var accent = new SolidBrush(ThemeColors.Accent);
+        using var divider = new Pen(Color.FromArgb(86, 89, 85));
+        e.Graphics.FillRectangle(accent, 0, 0, 4, Height);
+        e.Graphics.DrawLine(divider, 4, Height - 1, Width, Height - 1);
+    }
 }
 
 /// <summary>
-/// Khung Card hiện đại có tiêu đề phân khu, viền mảnh, tùy chọn nút mũi tên xanh thu nhỏ/mở rộng ở mép phải
-/// và hiệu ứng vệt sáng xanh quét ngang tiêu đề.
+/// Card with a signal strip and a brief scanning line on startup.
 /// </summary>
 public sealed class SectionCard : Panel
 {
     private sealed class SectionHeaderBar : Panel
     {
-        private readonly System.Windows.Forms.Timer _sweepTimer = new() { Interval = 24 };
+        private readonly System.Windows.Forms.Timer _sweepTimer = new() { Interval = 16 };
         private TaskCompletionSource? _sweepTcs;
         private DateTime _sweepStartUtc;
         private int _sweepDurationMs;
-        private float _sweepProgress; // -0.25 .. 1.25
+        private float _sweepProgress; // -0.05 .. 1.05
         private bool _isSweeping;
         private bool _hoverToggle;
 
         public string TitleText { get; set; } = string.Empty;
-        public Color AccentBarColor { get; set; } = ThemeColors.Primary;
+        public Color AccentBarColor { get; set; } = ThemeColors.Accent;
         public bool Collapsible { get; set; }
         public bool IsCollapsed { get; set; }
         public bool ShowBottomDivider { get; set; } = true;
@@ -88,8 +106,7 @@ public sealed class SectionCard : Panel
                 }
 
                 float t = (float)(elapsed / Math.Max(1, _sweepDurationMs));
-                // Ease-in-out mượt mà từ mép trái sang mép phải
-                _sweepProgress = -0.25f + t * 1.50f;
+                _sweepProgress = -0.05f + (1f - MathF.Pow(1f - t, 2f)) * 1.10f;
                 Invalidate();
             };
         }
@@ -100,12 +117,15 @@ public sealed class SectionCard : Panel
             return new Rectangle(Math.Max(0, Width - size - 8), (Height - size) / 2, size, size);
         }
 
-        public Task PlaySweepAsync(int durationMs = 1050)
+        public Task PlaySweepAsync(int durationMs = 620)
         {
             StopSweep();
-            _sweepDurationMs = Math.Max(250, durationMs);
+            if (!ThemeMotion.Enabled)
+                return Task.CompletedTask;
+
+            _sweepDurationMs = Math.Max(220, durationMs);
             _sweepStartUtc = DateTime.UtcNow;
-            _sweepProgress = -0.25f;
+            _sweepProgress = -0.05f;
             _isSweeping = true;
             _sweepTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _sweepTimer.Start();
@@ -171,10 +191,11 @@ public sealed class SectionCard : Panel
                 g.FillRectangle(bgBrush, ClientRectangle);
             }
 
-            // 2. Thanh nhấn màu xanh bên trái
+            // Yellow signal strip and an angled end cap.
             using (var accentBrush = new SolidBrush(AccentBarColor))
             {
                 g.FillRectangle(accentBrush, 0, 0, 4, Height);
+                g.FillPolygon(accentBrush, new Point[] { new(4, 0), new(12, 0), new(4, 8) });
             }
 
             // 3. Chữ tiêu đề sắc nét ClearType
@@ -191,58 +212,21 @@ public sealed class SectionCard : Panel
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
             }
 
-            // 4. Hiệu ứng vệt xanh quét ngang tiêu đề khi mở app lần đầu
-            if (_isSweeping)
-            {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                float bandW = Math.Max(75f, Width * 0.34f);
-                float centerX = _sweepProgress * Width;
-                float x0 = centerX - bandW / 2f;
-                float x1 = centerX + bandW / 2f;
-                var sweepRect = new RectangleF(x0 - 4f, 0, bandW + 8f, Height);
-
-                using var sweepBrush = new LinearGradientBrush(
-                    new PointF(x0, 0),
-                    new PointF(x1, Height * 0.25f),
-                    Color.FromArgb(0, 59, 130, 246),
-                    Color.FromArgb(0, 59, 130, 246));
-
-                sweepBrush.InterpolationColors = new ColorBlend
-                {
-                    Colors =
-                    [
-                        Color.FromArgb(0, 59, 130, 246),
-                        Color.FromArgb(95, 59, 130, 246),
-                        Color.FromArgb(165, 96, 165, 250),
-                        Color.FromArgb(95, 59, 130, 246),
-                        Color.FromArgb(0, 59, 130, 246)
-                    ],
-                    Positions = [0f, 0.28f, 0.50f, 0.72f, 1f]
-                };
-
-                g.SetClip(ClientRectangle);
-                g.FillRectangle(sweepBrush, sweepRect);
-                g.ResetClip();
-            }
-
-            // 5. Nút mũi tên màu xanh nhỏ ở mép phải để thu nhỏ / mở rộng
+            // Compact square toggle.
             if (Collapsible)
             {
                 var btnRect = GetToggleButtonRect();
                 g.SmoothingMode = SmoothingMode.AntiAlias;
 
-                Color pillBg = _hoverToggle
-                    ? Color.FromArgb(219, 234, 254)
-                    : Color.FromArgb(239, 246, 255);
+                Color pillBg = _hoverToggle ? ThemeColors.AccentSoft : ThemeColors.SecondaryBtnBg;
                 using (var pillBrush = new SolidBrush(pillBg))
-                using (var pillPen = new Pen(Color.FromArgb(191, 219, 254), 1f))
-                using (var path = CreateRoundedRect(btnRect, 5))
+                using (var pillPen = new Pen(ThemeColors.Border, 1f))
                 {
-                    g.FillPath(pillBrush, path);
-                    g.DrawPath(pillPen, path);
+                    g.FillRectangle(pillBrush, btnRect);
+                    g.DrawRectangle(pillPen, btnRect);
                 }
 
-                // Mũi tên chevron màu xanh (sổ xuống khi đang thu gọn, hướng lên khi đang mở rộng)
+                // Mũi tên chevron màu than (sổ xuống khi đang thu gọn, hướng lên khi đang mở rộng)
                 float cx = btnRect.Left + btnRect.Width / 2f;
                 float cy = btnRect.Top + btnRect.Height / 2f;
                 PointF[] chevron = IsCollapsed
@@ -258,6 +242,32 @@ public sealed class SectionCard : Panel
                 g.DrawLines(chevPen, chevron);
             }
 
+            // Startup signal passes across the whole numbered section, including its toggle.
+            if (_isSweeping)
+            {
+                float bandWidth = Math.Max(72f, Math.Min(110f, Width * 0.18f));
+                float centerX = _sweepProgress * Width;
+                float left = centerX - bandWidth / 2f;
+                using var sweep = new LinearGradientBrush(
+                    new PointF(left, 0), new PointF(left + bandWidth, 0),
+                    Color.FromArgb(0, ThemeColors.Accent), Color.FromArgb(0, ThemeColors.Accent));
+                sweep.InterpolationColors = new ColorBlend
+                {
+                    Colors =
+                    [
+                        Color.FromArgb(0, ThemeColors.Accent),
+                        Color.FromArgb(45, ThemeColors.Accent),
+                        Color.FromArgb(125, ThemeColors.Accent),
+                        Color.FromArgb(45, ThemeColors.Accent),
+                        Color.FromArgb(0, ThemeColors.Accent)
+                    ],
+                    Positions = [0f, 0.25f, 0.5f, 0.75f, 1f]
+                };
+                g.FillRectangle(sweep, left, 0, bandWidth, Height - 1);
+                using var scanLine = new Pen(Color.FromArgb(190, ThemeColors.Accent), 2f);
+                g.DrawLine(scanLine, centerX, 0, centerX, Height - 2);
+            }
+
             // 6. Đường kẻ phân cách bên dưới header (ẩn khi thu gọn cho gọn viền)
             if (ShowBottomDivider)
             {
@@ -265,18 +275,6 @@ public sealed class SectionCard : Panel
                 g.SmoothingMode = SmoothingMode.None;
                 g.DrawLine(divPen, 0, Height - 1, Width, Height - 1);
             }
-        }
-
-        private static GraphicsPath CreateRoundedRect(Rectangle r, int radius)
-        {
-            int d = radius * 2;
-            var path = new GraphicsPath();
-            path.AddArc(r.Left, r.Top, d, d, 180, 90);
-            path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
-            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
         }
 
         protected override void Dispose(bool disposing)
@@ -349,7 +347,8 @@ public sealed class SectionCard : Panel
         {
             Dock = DockStyle.Top,
             TitleText = title,
-            AccentBarColor = accentColor ?? ThemeColors.Primary,
+            AccentBarColor = !accentColor.HasValue || accentColor.Value == ThemeColors.Primary
+                ? ThemeColors.Accent : accentColor.Value,
             Collapsible = collapsible
         };
         _headerBar.ToggleRequested += (_, _) => SetCollapsed(!_isCollapsed);
@@ -420,7 +419,7 @@ public sealed class SectionCard : Panel
         CollapsedChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    public Task PlayHeaderSweepAsync(int durationMs = 1050) => _headerBar.PlaySweepAsync(durationMs);
+    public Task PlayHeaderSweepAsync(int durationMs = 620) => _headerBar.PlaySweepAsync(durationMs);
 
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -442,7 +441,7 @@ public sealed class ModernDataGridView : DataGridView
         BackgroundColor = Color.White;
         BorderStyle = BorderStyle.FixedSingle;
         CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal;
-        GridColor = Color.FromArgb(226, 232, 240);
+        GridColor = ThemeColors.Border;
         RowHeadersVisible = false;
         AllowUserToAddRows = false;
         AllowUserToDeleteRows = false;
@@ -487,14 +486,103 @@ public sealed class ModernDataGridView : DataGridView
     }
 }
 
+public sealed class SignalCheckBox : CheckBox
+{
+    public SignalCheckBox()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        ForeColor = ThemeColors.TextPrimary;
+    }
+
+    public override Size GetPreferredSize(Size proposedSize)
+    {
+        Size text = TextRenderer.MeasureText(Text, Font, new Size(10000, 10000),
+            TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+        return new Size(text.Width + 28, Math.Max(20, text.Height + 5));
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaintBackground(e);
+
+        int boxSize = 15;
+        var box = new Rectangle(1, (Height - boxSize) / 2, boxSize, boxSize);
+        using var fill = new SolidBrush(!Enabled ? ThemeColors.CardHeaderBg : Checked ? ThemeColors.Accent : ThemeColors.CardBackground);
+        using var border = new Pen(ThemeColors.Border);
+        e.Graphics.FillRectangle(fill, box);
+        e.Graphics.DrawRectangle(border, box);
+        if (Checked)
+        {
+            using var check = new Pen(ThemeColors.TextPrimary, 1.8f)
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round,
+                LineJoin = LineJoin.Round
+            };
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            e.Graphics.DrawLines(check, new Point[]
+            {
+                new(box.Left + 3, box.Top + 8), new(box.Left + 6, box.Top + 11), new(box.Left + 12, box.Top + 4)
+            });
+        }
+
+        var textBox = new Rectangle(box.Right + 5, 0, Math.Max(0, Width - box.Right - 5), Height);
+        TextRenderer.DrawText(e.Graphics, Text, Font, textBox,
+            Enabled ? ForeColor : ThemeColors.TextSecondary,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        if (Focused && ShowFocusCues)
+            ControlPaint.DrawFocusRectangle(e.Graphics, textBox);
+    }
+}
+
+public sealed class SignalGridCheckBoxColumn : DataGridViewCheckBoxColumn
+{
+    public SignalGridCheckBoxColumn() => CellTemplate = new SignalGridCheckBoxCell();
+}
+
+public sealed class SignalGridCheckBoxCell : DataGridViewCheckBoxCell
+{
+    protected override void Paint(Graphics graphics, Rectangle clipBounds, Rectangle cellBounds, int rowIndex,
+        DataGridViewElementStates cellState, object? value, object? formattedValue, string? errorText,
+        DataGridViewCellStyle cellStyle, DataGridViewAdvancedBorderStyle advancedBorderStyle,
+        DataGridViewPaintParts paintParts)
+    {
+        base.Paint(graphics, clipBounds, cellBounds, rowIndex, cellState, value, formattedValue, errorText,
+            cellStyle, advancedBorderStyle, paintParts & ~DataGridViewPaintParts.ContentForeground);
+
+        bool isChecked = formattedValue is true || formattedValue is CheckState.Checked;
+        int size = 14;
+        var box = new Rectangle(cellBounds.Left + (cellBounds.Width - size) / 2,
+            cellBounds.Top + (cellBounds.Height - size) / 2, size, size);
+        using var fill = new SolidBrush(isChecked ? ThemeColors.Accent : ThemeColors.CardBackground);
+        using var border = new Pen(ThemeColors.Border);
+        graphics.FillRectangle(fill, box);
+        graphics.DrawRectangle(border, box);
+        if (isChecked)
+        {
+            using var check = new Pen(ThemeColors.TextPrimary, 1.7f)
+            {
+                StartCap = LineCap.Round,
+                EndCap = LineCap.Round,
+                LineJoin = LineJoin.Round
+            };
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            graphics.DrawLines(check, new Point[]
+            {
+                new(box.Left + 3, box.Top + 7), new(box.Left + 6, box.Top + 10), new(box.Left + 11, box.Top + 4)
+            });
+        }
+    }
+}
+
 public static class ButtonStyler
 {
     public static Button CreatePrimary(string text, int height = 32)
     {
         var btn = CreateBase(text, height);
-        btn.BackColor = ThemeColors.Primary;
-        btn.ForeColor = Color.White;
-        btn.FlatAppearance.MouseOverBackColor = ThemeColors.PrimaryHover;
+        btn.BackColor = ThemeColors.Accent;
+        btn.ForeColor = ThemeColors.TextPrimary;
+        btn.FlatAppearance.MouseOverBackColor = ThemeColors.AccentHover;
         return btn;
     }
 
@@ -503,7 +591,7 @@ public static class ButtonStyler
         var btn = CreateBase(text, height);
         btn.BackColor = ThemeColors.Success;
         btn.ForeColor = Color.White;
-        btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(21, 128, 61);
+        btn.FlatAppearance.MouseOverBackColor = ThemeColors.PrimaryHover;
         return btn;
     }
 
@@ -512,7 +600,7 @@ public static class ButtonStyler
         var btn = CreateBase(text, height);
         btn.BackColor = ThemeColors.Warning;
         btn.ForeColor = Color.White;
-        btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(180, 83, 9);
+        btn.FlatAppearance.MouseOverBackColor = ThemeColors.AccentInk;
         return btn;
     }
 
@@ -552,20 +640,20 @@ public static class ButtonStyler
 }
 
 /// <summary>
-/// Nút Header hiện đại hỗ trợ hiệu ứng quét vệt sáng trắng-xanh nhạt (shimmer) khi khởi động tính năng.
+/// Header action with one brief signal sweep when enabled.
 /// </summary>
 public sealed class ShimmerHeaderButton : Button
 {
     private readonly System.Windows.Forms.Timer _shimmerTimer = new() { Interval = 30 };
-    private DateTime _shimmerEndAt;
-    private float _shimmerProgress; // 0..1
+    private DateTime _shimmerStartAt;
+    private double _shimmerDurationSeconds;
+    private float _shimmerProgress; // -0.25 .. 1.25
     private bool _shimmerActive;
 
-    /// <summary>Màu vệt sáng lướt qua (mặc định xanh dương nhạt / trắng).</summary>
-    public Color ShimmerTintColor { get; set; } = Color.FromArgb(186, 230, 253);
+    /// <summary>Signal color for the brief activation sweep.</summary>
+    public Color ShimmerTintColor { get; set; } = ThemeColors.AccentSoft;
 
-    /// <summary>Màu lõi vệt sáng ở giữa (mặc định trắng pha xanh).</summary>
-    public Color ShimmerCoreColor { get; set; } = Color.White;
+    public Color ShimmerCoreColor { get; set; } = ThemeColors.Accent;
 
     public ShimmerHeaderButton()
     {
@@ -577,24 +665,27 @@ public sealed class ShimmerHeaderButton : Button
 
         _shimmerTimer.Tick += (_, _) =>
         {
-            if (DateTime.UtcNow >= _shimmerEndAt)
+            double t = (DateTime.UtcNow - _shimmerStartAt).TotalSeconds / _shimmerDurationSeconds;
+            if (t >= 1)
             {
                 StopShimmer();
                 return;
             }
 
-            _shimmerProgress += 0.032f;
-            if (_shimmerProgress > 1.35f)
-                _shimmerProgress = -0.35f;
+            _shimmerProgress = -0.25f + (1f - MathF.Pow(1f - (float)t, 2f)) * 1.5f;
 
             Invalidate();
         };
     }
 
-    public void StartShimmer(double durationSeconds = 5.0)
+    public void StartShimmer(double durationSeconds = 0.65)
     {
-        _shimmerEndAt = DateTime.UtcNow.AddSeconds(durationSeconds);
-        _shimmerProgress = -0.35f;
+        if (!ThemeMotion.Enabled)
+            return;
+
+        _shimmerStartAt = DateTime.UtcNow;
+        _shimmerDurationSeconds = Math.Max(0.22, durationSeconds);
+        _shimmerProgress = -0.25f;
         _shimmerActive = true;
         _shimmerTimer.Start();
         Invalidate();
@@ -617,7 +708,7 @@ public sealed class ShimmerHeaderButton : Button
         var g = pevent.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
 
-        float bandWidth = Math.Max(36f, Width * 0.42f);
+        float bandWidth = Math.Max(20f, Width * 0.25f);
         float centerX = _shimmerProgress * Width;
         float x0 = centerX - bandWidth / 2f;
         float x1 = centerX + bandWidth / 2f;
@@ -637,9 +728,9 @@ public sealed class ShimmerHeaderButton : Button
             Colors =
             [
                 Color.FromArgb(0, tint.R, tint.G, tint.B),
-                Color.FromArgb(165, tint.R, tint.G, tint.B),
-                Color.FromArgb(220, core.R, core.G, core.B),
-                Color.FromArgb(165, tint.R, tint.G, tint.B),
+                Color.FromArgb(95, tint.R, tint.G, tint.B),
+                Color.FromArgb(145, core.R, core.G, core.B),
+                Color.FromArgb(95, tint.R, tint.G, tint.B),
                 Color.FromArgb(0, tint.R, tint.G, tint.B)
             ],
             Positions = [0f, 0.30f, 0.50f, 0.70f, 1f]

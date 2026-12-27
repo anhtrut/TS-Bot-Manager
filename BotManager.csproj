@@ -14,11 +14,12 @@
     <AssemblyName>BotManager</AssemblyName>
     <RootNamespace>BotManager</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.0.19</Version>
-    <Description>Bot Manager v1.0.19</Description>
+    <Version>1.0.20</Version>
+    <Description>Bot Manager v1.0.20</Description>
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="tests\**\*.cs" />
     <EmbeddedResource Include="app.ico" />
     <Using Include="System.IO" />
   </ItemGroup>

@@ -58,6 +58,10 @@ public sealed class MainForm : Form
     private readonly System.Windows.Forms.Timer _overlayTimer = new() { Interval = 150 };
     private readonly System.Windows.Forms.Timer _scheduleTimer = new() { Interval = 1000 };
     private readonly System.Windows.Forms.Timer _maintenanceTimer = new() { Interval = 500 };
+    private readonly System.Windows.Forms.Timer _statusFlashTimer = new() { Interval = 180 };
+    private int _statusFlashStep;
+    private bool _statusFlashLit;
+    private Color _statusBaseForeColor = Color.White;
 
     // Header update & Chống BAN IP controls
     private Button _btnCheckUpdate = null!;
@@ -66,7 +70,7 @@ public sealed class MainForm : Form
     private Label _lblThursdayCountdown = null!;
     private ShimmerHeaderButton _btnAntiBanIp = null!;
 
-    // 3 khu vực chính có thể thu nhỏ & quét vệt xanh hướng dẫn khi mở app
+    // 3 khu vực chính có thể thu nhỏ & quét vệt vàng hướng dẫn khi mở app
     private Panel _mainScrollPanel = null!;
     private SectionCard _cardSection1 = null!;
     private SectionCard _cardSection2 = null!;
@@ -189,6 +193,7 @@ public sealed class MainForm : Form
     // Status bar
     private Label _lblStatus = null!;
     private Label _lblScheduleCountdown = null!;
+    private Panel _statusTopLine = null!;
 
     public MainForm()
     {
@@ -199,9 +204,19 @@ public sealed class MainForm : Form
         _mirrorService.StatusChanged += (msg, col) => SetStatus(msg, col);
         _mirrorService.ModeChanged += OnMirrorModeChanged;
         WireEvents();
+        _statusFlashTimer.Tick += (_, _) =>
+        {
+            _statusFlashStep++;
+            _statusFlashLit = _statusFlashStep == 2;
+            _statusTopLine.BackColor = _statusFlashLit ? ThemeColors.Accent : ThemeColors.PrimaryHover;
+            _lblStatus.ForeColor = _statusFlashLit ? ThemeColors.Accent : _statusBaseForeColor;
+            if (_statusFlashStep >= 3)
+                _statusFlashTimer.Stop();
+        };
 
         Shown += async (_, _) =>
         {
+            StartStatusFlash();
             WindowController.BotManagerAnchorHwnd = Handle;
             DebugLogger.Info($"Khởi động Bot Manager {AppVersion} | OS={Environment.OSVersion} | Admin={IsRunningAsAdministrator()} | BaseDir={AppContext.BaseDirectory}");
             RefreshProcessGrid();
@@ -210,8 +225,8 @@ public sealed class MainForm : Form
             UpdateMaintenanceCountdownAndAlert();
             _maintenanceTimer.Start();
             // Mặc định Chống BAN IP đang bật -> chạy animation quét vệt sáng trắng-xanh nhạt 5 giây khi mở app
-            _btnAntiBanIp.StartShimmer(5.0);
-            // Quét vệt xanh ngang tiêu đề các khu vực theo thứ tự 1 -> 2 -> 3 khi mở app lần đầu
+            _btnAntiBanIp.StartShimmer();
+            // Quét vệt vàng ngang tiêu đề các khu vực theo thứ tự 1 -> 2 -> 3 khi mở app lần đầu
             _ = RunStartupSectionGuideSweepAsync();
             _ = CheckUpdateSilentlyOnStartupAsync();
             if (!TryLoadSavedExePath())
@@ -226,6 +241,8 @@ public sealed class MainForm : Form
             _overlayTimer.Stop();
             _scheduleTimer.Stop();
             _maintenanceTimer.Stop();
+            _statusFlashTimer.Stop();
+            _statusFlashTimer.Dispose();
             ClearAllOverlays();
             _autoFindCts?.Cancel();
             _launchCts?.Cancel();
@@ -475,8 +492,8 @@ public sealed class MainForm : Form
         {
             Text = AppVersion,
             AutoSize = true,
-            BackColor = Color.FromArgb(30, 58, 138),
-            ForeColor = Color.FromArgb(219, 234, 254),
+            BackColor = ThemeColors.Primary,
+            ForeColor = ThemeColors.Accent,
             Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
             Padding = new Padding(7, 3, 7, 3)
         };
@@ -495,7 +512,7 @@ public sealed class MainForm : Form
             UseVisualStyleBackColor = false
         };
         _btnCheckUpdate.FlatAppearance.BorderSize = 0;
-        _btnCheckUpdate.FlatAppearance.MouseOverBackColor = ThemeColors.Primary;
+        _btnCheckUpdate.FlatAppearance.MouseOverBackColor = ThemeColors.PrimaryHover;
 
         _lblUpdateNotice = new Label
         {
@@ -503,7 +520,7 @@ public sealed class MainForm : Form
             Visible = false,
             AutoSize = true,
             BackColor = ThemeColors.PrimaryDark,
-            ForeColor = Color.FromArgb(219, 234, 254),
+            ForeColor = ThemeColors.Accent,
             Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
             Padding = new Padding(8, 3, 8, 3)
         };
@@ -513,7 +530,7 @@ public sealed class MainForm : Form
             Text = "VTC Bảo trì sau:",
             AutoSize = true,
             BackColor = Color.Transparent,
-            ForeColor = Color.FromArgb(219, 234, 254),
+            ForeColor = ThemeColors.HeaderTextMuted,
             Font = new Font("Segoe UI", 7.25f, FontStyle.Regular)
         };
 
@@ -531,14 +548,14 @@ public sealed class MainForm : Form
             Text = "Chống BAN IP",
             AutoSize = true,
             Height = 25,
-            BackColor = Color.FromArgb(37, 99, 235),
-            ForeColor = Color.White,
+            BackColor = ThemeColors.Accent,
+            ForeColor = ThemeColors.TextPrimary,
             Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
             Padding = new Padding(10, 2, 10, 2)
         };
         _btnAntiBanIp.FlatAppearance.BorderSize = 1;
-        _btnAntiBanIp.FlatAppearance.BorderColor = Color.FromArgb(147, 197, 253);
-        _btnAntiBanIp.FlatAppearance.MouseOverBackColor = ThemeColors.PrimaryHover;
+        _btnAntiBanIp.FlatAppearance.BorderColor = ThemeColors.AccentHover;
+        _btnAntiBanIp.FlatAppearance.MouseOverBackColor = ThemeColors.AccentHover;
 
         header.Controls.Add(lblTitle);
         header.Controls.Add(lblVersion);
@@ -592,7 +609,7 @@ public sealed class MainForm : Form
     }
 
     /// <summary>
-    /// Hiệu ứng vệt xanh quét ngang tiêu đề lần lượt qua Khu vực 1 -> 2 -> 3 khi mở app lần đầu.
+    /// Brief yellow scan over the three sections before opening the first section.
     /// Sau khi quét xong qua các tiêu đề khu vực sẽ tự động sổ Khu vực 1 ra.
     /// </summary>
     private async Task RunStartupSectionGuideSweepAsync()
@@ -602,17 +619,17 @@ public sealed class MainForm : Form
         {
             await Task.Delay(240);
             if (IsDisposed) return;
-            await _cardSection1.PlayHeaderSweepAsync(760);
+            await _cardSection1.PlayHeaderSweepAsync();
 
             if (IsDisposed) return;
             await Task.Delay(80);
             if (IsDisposed) return;
-            await _cardSection2.PlayHeaderSweepAsync(760);
+            await _cardSection2.PlayHeaderSweepAsync();
 
             if (IsDisposed) return;
             await Task.Delay(80);
             if (IsDisposed) return;
-            await _cardSection3.PlayHeaderSweepAsync(760);
+            await _cardSection3.PlayHeaderSweepAsync();
 
             if (IsDisposed) return;
             await Task.Delay(120);
@@ -648,18 +665,19 @@ public sealed class MainForm : Form
         {
             Dock = DockStyle.Bottom,
             Height = 30,
-            BackColor = Color.White,
+            BackColor = ThemeColors.PrimaryDark,
             Padding = new Padding(0)
         };
 
-        var topLine = new Panel { Dock = DockStyle.Top, Height = 1, BackColor = ThemeColors.Border };
+        _statusTopLine = new Panel { Dock = DockStyle.Top, Height = 2, BackColor = ThemeColors.PrimaryHover };
+        var signalRail = new Panel { Dock = DockStyle.Left, Width = 4, BackColor = ThemeColors.Accent };
 
         var row = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             RowCount = 1,
-            BackColor = Color.White,
+            BackColor = ThemeColors.PrimaryDark,
             Padding = new Padding(14, 0, 14, 0),
             Margin = new Padding(0)
         };
@@ -671,7 +689,7 @@ public sealed class MainForm : Form
         {
             Dock = DockStyle.Fill,
             Text = "Trạng thái: Sẵn sàng",
-            ForeColor = ThemeColors.Primary,
+            ForeColor = Color.White,
             Font = new Font("Segoe UI", 9f, FontStyle.Bold),
             TextAlign = ContentAlignment.MiddleLeft,
             AutoEllipsis = true,
@@ -686,7 +704,7 @@ public sealed class MainForm : Form
             Padding = new Padding(8, 0, 0, 0),
             Margin = new Padding(0),
             Text = "Lịch hẹn: Không có",
-            ForeColor = ThemeColors.TextSecondary,
+            ForeColor = ThemeColors.HeaderTextMuted,
             Font = new Font("Segoe UI", 8.75f, FontStyle.Bold),
             TextAlign = ContentAlignment.MiddleRight
         };
@@ -695,8 +713,24 @@ public sealed class MainForm : Form
         row.Controls.Add(_lblScheduleCountdown, 1, 0);
 
         bar.Controls.Add(row);
-        bar.Controls.Add(topLine);
+        bar.Controls.Add(signalRail);
+        bar.Controls.Add(_statusTopLine);
         return bar;
+    }
+
+    private void StartStatusFlash()
+    {
+        if (!ThemeMotion.Enabled)
+        {
+            _statusTopLine.BackColor = ThemeColors.Accent;
+            return;
+        }
+
+        _statusFlashStep = 0;
+        _statusFlashLit = true;
+        _statusTopLine.BackColor = ThemeColors.Accent;
+        _lblStatus.ForeColor = ThemeColors.Accent;
+        _statusFlashTimer.Start();
     }
 
     private SectionCard BuildScheduleSectionCard()
@@ -790,7 +824,7 @@ public sealed class MainForm : Form
             Padding = new Padding(0, 1, 0, 4)
         };
 
-        _chkRotUseSpecial = new CheckBox
+        _chkRotUseSpecial = new SignalCheckBox
         {
             Text = "Có bấm 'Premium' cho mốc này",
             Checked = false,
@@ -937,7 +971,7 @@ public sealed class MainForm : Form
         _numLaunchCount = CreateNumeric(1, 100, 10, 52);
         _numLaunchDelay = CreateNumeric(0, 120, 5, 48);
 
-        _btnStartLaunch = MakeCompactControlButton("Bắt đầu mở", ThemeColors.Primary, Color.White, ThemeColors.PrimaryHover);
+        _btnStartLaunch = MakeCompactControlButton("Bắt đầu mở", ThemeColors.Accent, ThemeColors.TextPrimary, ThemeColors.AccentHover);
         _btnStopLaunch = MakeCompactControlButton("■ STOP", ThemeColors.Danger, Color.White, Color.FromArgb(185, 28, 28));
         _btnStopLaunch.Margin = new Padding(2, 1, 0, 2);
 
@@ -997,10 +1031,10 @@ public sealed class MainForm : Form
         _numCustomH.Visible = false;
         _lblCustomSizeX.Visible = false;
 
-        _btnApplyWindowSize = MakeCompactControlButton("Áp dụng size", ThemeColors.Primary, Color.White, ThemeColors.PrimaryHover);
+        _btnApplyWindowSize = MakeCompactControlButton("Áp dụng size", ThemeColors.Accent, ThemeColors.TextPrimary, ThemeColors.AccentHover);
         _btnArrangeCascade = MakeCompactControlButton("Xếp chồng", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary, ThemeColors.SecondaryBtnHover, hasBorder: true);
 
-        _chkCascadeSpacing = new CheckBox
+        _chkCascadeSpacing = new SignalCheckBox
         {
             Text = "Giãn cách X, Y",
             Checked = false,
@@ -1043,14 +1077,14 @@ public sealed class MainForm : Form
             Padding = new Padding(0, 2, 0, 4)
         };
 
-        _btnScanProcesses = MakeCompactControlButton("🔍 Quét lại", ThemeColors.Primary, Color.White, ThemeColors.PrimaryHover);
+        _btnScanProcesses = MakeCompactControlButton("🔍 Quét lại", ThemeColors.Accent, ThemeColors.TextPrimary, ThemeColors.AccentHover);
         _btnSelectAll = MakeCompactControlButton("Chọn tất cả", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary, ThemeColors.SecondaryBtnHover, hasBorder: true);
         _btnUnselectAll = MakeCompactControlButton("Bỏ chọn", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary, ThemeColors.SecondaryBtnHover, hasBorder: true);
         _btnToggleControl = MakeCompactControlButton("▶ Điều khiển", ThemeColors.Success, Color.White, ThemeColors.PrimaryHover);
-        _btnCreateGroup = MakeCompactControlButton("Tạo Nhóm", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark, Color.FromArgb(219, 234, 254), hasBorder: true);
-        _btnCreateGroup.FlatAppearance.BorderColor = Color.FromArgb(147, 197, 253);
+        _btnCreateGroup = MakeCompactControlButton("Tạo Nhóm", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary, ThemeColors.AccentSoft, hasBorder: true);
+        _btnCreateGroup.FlatAppearance.BorderColor = ThemeColors.Border;
 
-        _chkOnlyAllaAi = new CheckBox
+        _chkOnlyAllaAi = new SignalCheckBox
         {
             Text = "Chỉ hiện Alla AI",
             Checked = true,
@@ -1074,12 +1108,12 @@ public sealed class MainForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Visible = false,
-            BackColor = Color.FromArgb(241, 245, 249),
+            BackColor = ThemeColors.CardHeaderBg,
             Padding = new Padding(8, 4, 8, 6)
         };
         _groupBarPanel.Paint += (_, e) =>
         {
-            using var pen = new Pen(Color.FromArgb(191, 219, 254), 1);
+            using var pen = new Pen(ThemeColors.Border, 1);
             e.Graphics.DrawRectangle(pen, 0, 0, _groupBarPanel.Width - 1, _groupBarPanel.Height - 1);
         };
 
@@ -1110,7 +1144,7 @@ public sealed class MainForm : Form
             Margin = new Padding(0)
         };
 
-        _gridWindows.Columns.Add(new DataGridViewCheckBoxColumn
+        _gridWindows.Columns.Add(new SignalGridCheckBoxColumn
         {
             Name = "ColSelect",
             HeaderText = "Chọn",
@@ -1306,9 +1340,9 @@ public sealed class MainForm : Form
 
         _btnAllaLogAll = MakeCoreAllaButton("Log All", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
         _btnAllaDisAll = MakeCoreAllaButton("Dis All", ThemeColors.SecondaryBtnBg, ThemeColors.TextPrimary);
-        _btnAllaStartTrain = MakeCoreAllaButton("Chạy Train", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
+        _btnAllaStartTrain = MakeCoreAllaButton("Chạy Train", ThemeColors.SecondaryBtnBg, ThemeColors.PrimaryDark);
         _btnAllaStopTrain = MakeCoreAllaButton("Dừng Train", Color.FromArgb(254, 242, 242), ThemeColors.Danger);
-        _btnAllaQuickSaveF2 = MakeCoreAllaButton("Lưu (F2)", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
+        _btnAllaQuickSaveF2 = MakeCoreAllaButton("Lưu (F2)", ThemeColors.SecondaryBtnBg, ThemeColors.PrimaryDark);
 
         mainButtonsGrid.Controls.Add(_btnAllaLogAll, 0, 0);
         mainButtonsGrid.Controls.Add(_btnAllaDisAll, 1, 0);
@@ -1327,10 +1361,10 @@ public sealed class MainForm : Form
             borderColor: ThemeColors.Primary,
             hoverColor: ThemeColors.PrimaryHover);
 
-        _btnAllaSpecial = MakeCoreAllaButton("Premium", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
-        _btnAllaShop = MakeCoreAllaButton("Shop", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
-        _btnAllaCheckLo = MakeCoreAllaButton("Check Lò", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
-        _btnAllaAutoSchedule = MakeCoreAllaButton("Lịch tự động", Color.FromArgb(239, 246, 255), ThemeColors.PrimaryDark);
+        _btnAllaSpecial = MakeCoreAllaButton("Premium", ThemeColors.SecondaryBtnBg, ThemeColors.PrimaryDark);
+        _btnAllaShop = MakeCoreAllaButton("Shop", ThemeColors.SecondaryBtnBg, ThemeColors.PrimaryDark);
+        _btnAllaCheckLo = MakeCoreAllaButton("Check Lò", ThemeColors.SecondaryBtnBg, ThemeColors.PrimaryDark);
+        _btnAllaAutoSchedule = MakeCoreAllaButton("Lịch tự động", ThemeColors.SecondaryBtnBg, ThemeColors.PrimaryDark);
 
         secondRowGrid.Controls.Add(_btnAllaLoadConfig, 0, 0);
         secondRowGrid.Controls.Add(_btnAllaSpecial, 1, 0);
@@ -1675,23 +1709,23 @@ public sealed class MainForm : Form
         {
             _lblMaintenanceCaption.Visible = false;
             _lblThursdayCountdown.Text = "VTC đang bảo trì (09:46 - 12:00)";
-            _lblThursdayCountdown.ForeColor = Color.FromArgb(254, 240, 138);
+            _lblThursdayCountdown.ForeColor = ThemeColors.Accent;
 
-            // Animation nhấp nháy cảnh báo cho nút Log All từ 09:46 đến 12:00 sáng Thứ 5
-            _maintAnimPhase = !_maintAnimPhase;
+            // Alternate two high contrast signal states while maintenance is active.
+            _maintAnimPhase = ThemeMotion.Enabled && DateTime.UtcNow.Second % 2 == 0;
             _btnAllaLogAll.Text = "Log All\nNguy hiểm, VTC đang bảo trì";
             _btnAllaLogAll.Font = new Font("Segoe UI", 7.1f, FontStyle.Bold);
             if (_maintAnimPhase)
             {
-                _btnAllaLogAll.BackColor = Color.FromArgb(220, 38, 38);
-                _btnAllaLogAll.ForeColor = Color.White;
-                _btnAllaLogAll.FlatAppearance.BorderColor = Color.FromArgb(153, 27, 27);
+                _btnAllaLogAll.BackColor = ThemeColors.Primary;
+                _btnAllaLogAll.ForeColor = ThemeColors.Accent;
+                _btnAllaLogAll.FlatAppearance.BorderColor = ThemeColors.Accent;
             }
             else
             {
-                _btnAllaLogAll.BackColor = Color.FromArgb(254, 226, 226);
-                _btnAllaLogAll.ForeColor = Color.FromArgb(185, 28, 28);
-                _btnAllaLogAll.FlatAppearance.BorderColor = Color.FromArgb(220, 38, 38);
+                _btnAllaLogAll.BackColor = ThemeColors.Accent;
+                _btnAllaLogAll.ForeColor = ThemeColors.TextPrimary;
+                _btnAllaLogAll.FlatAppearance.BorderColor = ThemeColors.AccentInk;
             }
             _wasInMaintenanceWindow = true;
         }
@@ -1735,8 +1769,8 @@ public sealed class MainForm : Form
             _antiBanIpEnabled = false;
             _btnAntiBanIp.StopShimmer();
             _btnAntiBanIp.Text = "Chống BAN IP: Tắt";
-            _btnAntiBanIp.BackColor = Color.FromArgb(30, 58, 138);
-            _btnAntiBanIp.ForeColor = Color.FromArgb(191, 219, 254);
+            _btnAntiBanIp.BackColor = ThemeColors.Primary;
+            _btnAntiBanIp.ForeColor = ThemeColors.HeaderTextMuted;
             _btnAntiBanIp.FlatAppearance.BorderSize = 0;
             _btnAntiBanIp.FlatAppearance.MouseOverBackColor = ThemeColors.PrimaryDark;
             DebugLogger.Info("[Chống BAN IP] Người dùng đã hủy chế độ Chống BAN IP.");
@@ -1747,12 +1781,12 @@ public sealed class MainForm : Form
         // Kích hoạt lại Chống BAN IP (chỉ kích hoạt chế độ chờ đúng 09:45 Thứ 5, KHÔNG cưỡng chế tắt ngay khi chưa tới giờ!)
         _antiBanIpEnabled = true;
         _btnAntiBanIp.Text = "Chống BAN IP";
-        _btnAntiBanIp.BackColor = Color.FromArgb(37, 99, 235);
-        _btnAntiBanIp.ForeColor = Color.White;
+        _btnAntiBanIp.BackColor = ThemeColors.Accent;
+        _btnAntiBanIp.ForeColor = ThemeColors.TextPrimary;
         _btnAntiBanIp.FlatAppearance.BorderSize = 1;
-        _btnAntiBanIp.FlatAppearance.BorderColor = Color.FromArgb(147, 197, 253);
-        _btnAntiBanIp.FlatAppearance.MouseOverBackColor = ThemeColors.PrimaryHover;
-        _btnAntiBanIp.StartShimmer(5.0);
+        _btnAntiBanIp.FlatAppearance.BorderColor = ThemeColors.AccentHover;
+        _btnAntiBanIp.FlatAppearance.MouseOverBackColor = ThemeColors.AccentHover;
+        _btnAntiBanIp.StartShimmer();
         DebugLogger.Info("[Chống BAN IP] Đã bật lại chế độ Chống BAN IP (sẽ tự cưỡng chế Dis All vào 09:45 Thứ 5).");
         SetStatus("Đã bật Chống BAN IP — tự động chọn toàn bộ Alla AI & cưỡng chế Dis All lúc 09:45 Thứ 5.", ThemeColors.Primary);
     }
@@ -1868,7 +1902,9 @@ public sealed class MainForm : Form
         }
 
         _lblStatus.Text = $"Trạng thái: {message}";
-        _lblStatus.ForeColor = color ?? ThemeColors.Primary;
+        _statusBaseForeColor = color == ThemeColors.Warning || color == ThemeColors.Danger
+            ? ThemeColors.Accent : Color.White;
+        _lblStatus.ForeColor = _statusFlashLit ? ThemeColors.Accent : _statusBaseForeColor;
     }
 
     private static string SavedPathConfigFile => Path.Combine(AppContext.BaseDirectory, "botmanager.path.txt");
@@ -1961,7 +1997,7 @@ public sealed class MainForm : Form
         if (_isManualConfigSelection && _selectedManualConfigFiles.Count > 0)
         {
             _btnPickConfigFiles.Text = $"Chọn ({_selectedManualConfigFiles.Count})";
-            _btnPickConfigFiles.BackColor = Color.FromArgb(239, 246, 255);
+            _btnPickConfigFiles.BackColor = ThemeColors.SecondaryBtnBg;
             _btnPickConfigFiles.ForeColor = ThemeColors.PrimaryDark;
             _btnPickConfigFiles.FlatAppearance.BorderColor = ThemeColors.Primary;
         }
@@ -2309,7 +2345,7 @@ public sealed class MainForm : Form
     {
         if (isControlled)
         {
-            row.DefaultCellStyle.BackColor = Color.FromArgb(240, 253, 244);
+            row.DefaultCellStyle.BackColor = ThemeColors.GridAltRow;
             row.Cells["ColStatus"].Style.ForeColor = ThemeColors.Success;
             row.Cells["ColStatus"].Style.Font = new Font("Segoe UI", 8.75f, FontStyle.Bold);
         }
@@ -2703,8 +2739,8 @@ public sealed class MainForm : Form
                     UseVisualStyleBackColor = false
                 };
                 btn.FlatAppearance.BorderSize = 1;
-                btn.FlatAppearance.BorderColor = isActive ? ThemeColors.PrimaryDark : Color.FromArgb(147, 197, 253);
-                btn.FlatAppearance.MouseOverBackColor = isActive ? ThemeColors.PrimaryHover : Color.FromArgb(219, 234, 254);
+                btn.FlatAppearance.BorderColor = isActive ? ThemeColors.PrimaryDark : ThemeColors.Accent;
+                btn.FlatAppearance.MouseOverBackColor = isActive ? ThemeColors.PrimaryHover : ThemeColors.AccentSoft;
 
                 var titles = _allWindows
                     .Where(w => grp.Hwnds.Contains(w.Hwnd))
@@ -2867,7 +2903,7 @@ public sealed class MainForm : Form
         if (_isControlling)
             return true;
 
-        SetStatus("Đang dừng — hãy tick cửa sổ và bấm nút xanh '▶ Điều khiển' ở Khu vực 1.", ThemeColors.Warning);
+        SetStatus("Đang dừng — hãy tick cửa sổ và bấm nút '▶ Điều khiển' ở Khu vực 1.", ThemeColors.Warning);
         return false;
     }
 
@@ -3260,7 +3296,7 @@ public sealed class MainForm : Form
 
                 if (slot == _nextRotationSlot && _isRotationArmed)
                 {
-                    row.DefaultCellStyle.BackColor = Color.FromArgb(240, 253, 244);
+                    row.DefaultCellStyle.BackColor = ThemeColors.GridAltRow;
                     row.Cells["ColRotStatus"].Style.ForeColor = ThemeColors.Success;
                     row.Cells["ColRotStatus"].Style.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
                 }
@@ -3282,10 +3318,10 @@ public sealed class MainForm : Form
 
         if (!_isControlling || GetControlledWindows().Count == 0)
         {
-            SetStatus("Hãy tick chọn tiến trình và bấm nút xanh '▶ Điều khiển' ở Khu vực 1 trước!", ThemeColors.Warning);
+            SetStatus("Hãy tick chọn tiến trình và bấm nút '▶ Điều khiển' ở Khu vực 1 trước!", ThemeColors.Warning);
             MessageBox.Show(
                 this,
-                "Bạn cần tick chọn các tiến trình và bấm nút xanh '▶ Điều khiển' trước khi bật chế độ Luân phiên.",
+                "Bạn cần tick chọn các tiến trình và bấm nút '▶ Điều khiển' trước khi bật chế độ Luân phiên.",
                 "Chưa bật chế độ điều khiển",
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Warning);
@@ -3424,14 +3460,14 @@ public sealed class MainForm : Form
             _lblScheduleCountdown.Text = string.IsNullOrEmpty(_activeScheduleStepText)
                 ? "⚙ Đang thực hiện Thay Team..."
                 : $"⚙ {_activeScheduleStepText}";
-            _lblScheduleCountdown.ForeColor = ThemeColors.Danger;
+            _lblScheduleCountdown.ForeColor = ThemeColors.Accent;
             return;
         }
 
         if (!_isRotationArmed || _activeScheduleRunAt is null || _nextRotationSlot is null)
         {
             _lblScheduleCountdown.Text = "Lịch hẹn: Không có";
-            _lblScheduleCountdown.ForeColor = ThemeColors.TextSecondary;
+            _lblScheduleCountdown.ForeColor = ThemeColors.HeaderTextMuted;
             return;
         }
 
@@ -3441,7 +3477,7 @@ public sealed class MainForm : Form
         if (remaining <= TimeSpan.Zero)
         {
             _lblScheduleCountdown.Text = $"⏳ Đang chạy [{bankName}]...";
-            _lblScheduleCountdown.ForeColor = ThemeColors.Warning;
+            _lblScheduleCountdown.ForeColor = ThemeColors.Accent;
             return;
         }
 
@@ -3450,12 +3486,12 @@ public sealed class MainForm : Form
         if (remaining.TotalMinutes >= 1)
         {
             _lblScheduleCountdown.Text = $"⏳ [{bankName}] còn: {hours:00} giờ {minutes:00} phút";
-            _lblScheduleCountdown.ForeColor = ThemeColors.Success;
+            _lblScheduleCountdown.ForeColor = Color.White;
         }
         else
         {
             _lblScheduleCountdown.Text = $"⏳ [{bankName}] còn: 00 giờ 00 phút ({Math.Max(0, remaining.Seconds):00}s)";
-            _lblScheduleCountdown.ForeColor = ThemeColors.Warning;
+            _lblScheduleCountdown.ForeColor = ThemeColors.Accent;
         }
     }
 

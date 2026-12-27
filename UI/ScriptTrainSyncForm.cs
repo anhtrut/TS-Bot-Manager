@@ -129,7 +129,7 @@ public sealed class ScriptTrainSyncForm : Form
         {
             Text = "Chọn bãi train, chế độ chạy, tùy chọn di chuyển rồi bấm 'Đồng bộ hóa ngay' — xong tự bấm F2 lưu cấu hình.",
             Font = new Font("Segoe UI", 8.25f),
-            ForeColor = Color.FromArgb(219, 234, 254),
+            ForeColor = ThemeColors.AccentSoft,
             BackColor = Color.Transparent,
             AutoSize = true,
             Location = new Point(14, 28)
@@ -153,7 +153,7 @@ public sealed class ScriptTrainSyncForm : Form
             Multiline = true,
             ReadOnly = true,
             ScrollBars = ScrollBars.Vertical,
-            BackColor = Color.FromArgb(248, 250, 252),
+            BackColor = ThemeColors.SecondaryBtnBg,
             ForeColor = ThemeColors.TextPrimary,
             Font = new Font("Consolas", 8.5f),
             BorderStyle = BorderStyle.FixedSingle
@@ -192,7 +192,7 @@ public sealed class ScriptTrainSyncForm : Form
         _btnReloadMaster.Margin = new Padding(0, 0, 10, 0);
         _btnReloadMaster.Click += async (_, _) => await LoadSnapshotFromMasterAsync(null, null);
 
-        _chkClickSaveConfig = new CheckBox
+        _chkClickSaveConfig = new SignalCheckBox
         {
             Text = "Bấm 'Lưu cấu hình'",
             Checked = true,
@@ -202,7 +202,7 @@ public sealed class ScriptTrainSyncForm : Form
             Margin = new Padding(0, 5, 10, 0)
         };
 
-        _chkClickSaveScript = new CheckBox
+        _chkClickSaveScript = new SignalCheckBox
         {
             Text = "Bấm 'Lưu script'",
             Checked = false,
@@ -212,7 +212,7 @@ public sealed class ScriptTrainSyncForm : Form
             Margin = new Padding(0, 5, 10, 0)
         };
 
-        _chkClickRunTrain = new CheckBox
+        _chkClickRunTrain = new SignalCheckBox
         {
             Text = "Bấm 'Chạy Train'",
             Checked = false,
@@ -415,7 +415,7 @@ public sealed class ScriptTrainSyncForm : Form
 
     private SpotEditorControls BuildSpotEditorInto(TabPage page, int spotNumber, bool defaultApply, string? nextSpotLabel)
     {
-        var chkApply = new CheckBox
+        var chkApply = new SignalCheckBox
         {
             Text = $"Áp dụng đồng bộ Bãi Train {spotNumber}",
             Checked = defaultApply,
@@ -494,7 +494,7 @@ public sealed class ScriptTrainSyncForm : Form
         if (!string.IsNullOrEmpty(nextSpotLabel))
         {
             var r5 = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = false, Margin = new Padding(0) };
-            chkSwitch = new CheckBox
+            chkSwitch = new SignalCheckBox
             {
                 Text = nextSpotLabel,
                 AutoSize = true,
@@ -575,7 +575,7 @@ public sealed class ScriptTrainSyncForm : Form
 
     private static CheckBox MakeOptionCheck(string text, bool isChecked)
     {
-        return new CheckBox
+        return new SignalCheckBox
         {
             Text = text,
             Checked = isChecked,

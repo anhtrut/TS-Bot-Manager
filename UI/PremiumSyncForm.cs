@@ -241,7 +241,7 @@ public sealed class PremiumSyncForm : Form
         {
             Dock = DockStyle.Top,
             Height = 28,
-            BackColor = Color.FromArgb(248, 250, 252),
+            BackColor = ThemeColors.SecondaryBtnBg,
             Padding = new Padding(8, 3, 8, 3)
         };
         topIncludeStrip.Paint += (_, e) =>
@@ -250,7 +250,7 @@ public sealed class PremiumSyncForm : Form
             e.Graphics.DrawLine(pen, 0, topIncludeStrip.Height - 1, topIncludeStrip.Width, topIncludeStrip.Height - 1);
         };
 
-        var chkInclude = new CheckBox
+        var chkInclude = new SignalCheckBox
         {
             Text = $"Đồng bộ thiết lập tab '{tabSnap.TabTitle}'",
             Checked = false,
@@ -322,7 +322,7 @@ public sealed class PremiumSyncForm : Form
                 {
                     case AutoScheduleControlKind.CheckBox:
                     {
-                        var cb = new CheckBox
+                        var cb = new SignalCheckBox
                         {
                             Text = string.IsNullOrWhiteSpace(ctrlSnap.DisplayText)
                                 ? ctrlSnap.PrefixLabel
@@ -421,9 +421,9 @@ public sealed class PremiumSyncForm : Form
                         int w = Math.Max(88, (int)Math.Round(ctrlSnap.Width) + 10);
                         int h = Math.Max(27, (int)Math.Round(ctrlSnap.Height) + 2);
                         var btn = ButtonStyler.CreateSecondary(btnText, h);
-                        btn.BackColor = Color.FromArgb(239, 246, 255);
+                        btn.BackColor = ThemeColors.SecondaryBtnBg;
                         btn.ForeColor = ThemeColors.PrimaryDark;
-                        btn.FlatAppearance.BorderColor = Color.FromArgb(147, 197, 253);
+                        btn.FlatAppearance.BorderColor = ThemeColors.Accent;
                         btn.Width = w;
                         btn.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold);
                         btn.Location = new Point(x, Math.Max(0, y - 2));

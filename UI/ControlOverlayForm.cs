@@ -3,12 +3,17 @@ using BotManager.Native;
 namespace BotManager.UI;
 
 /// <summary>
-/// Nhãn nổi màu xanh "● Đang điều khiển" gắn trực tiếp lên thanh tiêu đề của cửa sổ ứng dụng bị điều khiển.
+/// Nhãn nổi "Đang điều khiển..." gắn trực tiếp lên thanh tiêu đề của cửa sổ ứng dụng bị điều khiển.
 /// KHÔNG dùng TopMost để không bao giờ gây nhiễu Z-Order hay đè lên ứng dụng khác / Bot Manager;
 /// tự động ẩn ngay khi vùng gắn nhãn bị bất kỳ cửa sổ nào khác che khuất.
 /// </summary>
 public sealed class ControlOverlayForm : Form
 {
+    private readonly System.Windows.Forms.Timer _flashTimer = new() { Interval = 180 };
+    private bool _flashStarted;
+    private bool _flashLit;
+    private int _flashStep;
+
     public IntPtr TargetHwnd { get; }
 
     protected override bool ShowWithoutActivation => true;
@@ -26,24 +31,45 @@ public sealed class ControlOverlayForm : Form
     public ControlOverlayForm(IntPtr targetHwnd)
     {
         TargetHwnd = targetHwnd;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.Manual;
-        BackColor = ThemeColors.Success;
+        Text = "Đang điều khiển...";
+        BackColor = ThemeColors.PrimaryDark;
         ForeColor = Color.White;
-        Size = new Size(134, 22);
+        Font = new Font("Segoe UI", 8.25f, FontStyle.Bold);
+        Size = new Size(150, 22);
         TopMost = false;
 
-        var lbl = new Label
+        _flashTimer.Tick += (_, _) =>
         {
-            Dock = DockStyle.Fill,
-            Text = "● Đang điều khiển",
-            Font = new Font("Segoe UI", 8.25f, FontStyle.Bold),
-            ForeColor = Color.White,
-            BackColor = ThemeColors.Success,
-            TextAlign = ContentAlignment.MiddleCenter
+            _flashStep++;
+            _flashLit = _flashStep == 2;
+            if (_flashStep >= 3)
+                _flashTimer.Stop();
+            Invalidate();
         };
-        Controls.Add(lbl);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Color background = _flashLit ? ThemeColors.Accent : ThemeColors.PrimaryDark;
+        e.Graphics.Clear(background);
+
+        if (!_flashLit)
+        {
+            using var rail = new SolidBrush(ThemeColors.Accent);
+            e.Graphics.FillRectangle(rail, 0, 0, 4, Height);
+        }
+
+        using (var signal = new SolidBrush(_flashLit ? ThemeColors.TextPrimary : ThemeColors.Accent))
+            e.Graphics.FillRectangle(signal, 8, 8, 6, 6);
+
+        TextRenderer.DrawText(e.Graphics, Text, Font,
+            new Rectangle(20, 0, Width - 24, Height),
+            _flashLit ? ThemeColors.TextPrimary : Color.White,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
     public bool SyncWithTarget(HashSet<IntPtr> ownOverlayHandles)
@@ -63,7 +89,13 @@ public sealed class ControlOverlayForm : Form
             return true;
         }
 
-        int x = Math.Max(rc.Left + 110, rc.Right - Width - 150);
+        if (rc.Width < Width + 8)
+        {
+            HideOverlay();
+            return true;
+        }
+
+        int x = Math.Clamp(Math.Max(rc.Left + 110, rc.Right - Width - 150), rc.Left + 4, rc.Right - Width - 4);
         int y = rc.Top + 4;
         var badgeRect = new Rectangle(x, y, Width, Height);
 
@@ -92,7 +124,26 @@ public sealed class ControlOverlayForm : Form
             Height,
             User32.SWP_NOACTIVATE | User32.SWP_SHOWWINDOW);
 
+        if (!_flashStarted)
+        {
+            _flashStarted = true;
+            if (ThemeMotion.Enabled)
+            {
+                _flashLit = true;
+                _flashTimer.Start();
+            }
+            Invalidate();
+            Update();
+        }
+
         return true;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+            _flashTimer.Dispose();
+        base.Dispose(disposing);
     }
 
     private static IntPtr FindNonTopMostPrevWindow(IntPtr targetHwnd, IntPtr selfHwnd)

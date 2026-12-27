@@ -206,7 +206,7 @@ public sealed class CheckLoForm : Form
         {
             Dock = DockStyle.Fill,
             ReadOnly = true,
-            BackColor = Color.FromArgb(248, 250, 252),
+            BackColor = ThemeColors.SecondaryBtnBg,
             Margin = new Padding(0, 3, 6, 0)
         };
 
@@ -290,7 +290,7 @@ public sealed class CheckLoForm : Form
             Padding = new Padding(0, 3, 0, 0)
         };
 
-        _chkScanSubAccounts = new CheckBox
+        _chkScanSubAccounts = new SignalCheckBox
         {
             Dock = DockStyle.Right,
             Text = "Quét cả tài khoản phụ trong team (1-5)",
@@ -509,7 +509,7 @@ public sealed class CheckLoForm : Form
                 _gridResults.CommitEdit(DataGridViewDataErrorContexts.Commit);
         };
 
-        _gridResults.Columns.Add(new DataGridViewCheckBoxColumn
+        _gridResults.Columns.Add(new SignalGridCheckBoxColumn
         {
             Name = "ColSelect",
             HeaderText = "Mua",
@@ -592,10 +592,10 @@ public sealed class CheckLoForm : Form
     {
         _btnCheckOrBuyNow.StopShimmer();
         _btnCheckOrBuyNow.Text = "Check";
-        _btnCheckOrBuyNow.BackColor = ThemeColors.Primary;
-        _btnCheckOrBuyNow.ForeColor = Color.White;
+        _btnCheckOrBuyNow.BackColor = ThemeColors.Accent;
+        _btnCheckOrBuyNow.ForeColor = ThemeColors.TextPrimary;
         _btnCheckOrBuyNow.FlatAppearance.BorderSize = 0;
-        _btnCheckOrBuyNow.FlatAppearance.MouseOverBackColor = ThemeColors.PrimaryHover;
+        _btnCheckOrBuyNow.FlatAppearance.MouseOverBackColor = ThemeColors.AccentHover;
         if (_btnReCheck is not null)
             _btnReCheck.Visible = false;
     }
@@ -603,14 +603,14 @@ public sealed class CheckLoForm : Form
     private void ApplyBuyNowShimmerStyle(bool playShimmer = true)
     {
         _btnCheckOrBuyNow.Text = "Mua ngay";
-        _btnCheckOrBuyNow.BackColor = ThemeColors.Primary;
-        _btnCheckOrBuyNow.ForeColor = Color.White;
+        _btnCheckOrBuyNow.BackColor = ThemeColors.Accent;
+        _btnCheckOrBuyNow.ForeColor = ThemeColors.TextPrimary;
         _btnCheckOrBuyNow.FlatAppearance.BorderSize = 0;
-        _btnCheckOrBuyNow.FlatAppearance.MouseOverBackColor = ThemeColors.PrimaryHover;
-        _btnCheckOrBuyNow.ShimmerTintColor = Color.FromArgb(56, 189, 248);
-        _btnCheckOrBuyNow.ShimmerCoreColor = Color.FromArgb(224, 242, 254);
+        _btnCheckOrBuyNow.FlatAppearance.MouseOverBackColor = ThemeColors.AccentHover;
+        _btnCheckOrBuyNow.ShimmerTintColor = ThemeColors.AccentSoft;
+        _btnCheckOrBuyNow.ShimmerCoreColor = Color.White;
         if (playShimmer)
-            _btnCheckOrBuyNow.StartShimmer(5.0);
+            _btnCheckOrBuyNow.StartShimmer();
         if (_btnReCheck is not null)
             _btnReCheck.Visible = true;
     }
@@ -1383,8 +1383,8 @@ public sealed class CheckLoForm : Form
         }
         else if (agg.BoughtCount > 0)
         {
-            row.DefaultCellStyle.BackColor = Color.FromArgb(240, 253, 244);
-            row.Cells["ColStatus"].Style.ForeColor = Color.FromArgb(21, 128, 61);
+            row.DefaultCellStyle.BackColor = ThemeColors.GridAltRow;
+            row.Cells["ColStatus"].Style.ForeColor = ThemeColors.Primary;
         }
         else if (agg.InitialInventoryStatus == FurnaceCheckActionStatus.OwnedInInventory)
         {
@@ -1393,12 +1393,12 @@ public sealed class CheckLoForm : Form
         }
         else if (agg.InitialInventoryStatus == FurnaceCheckActionStatus.NotInInventory)
         {
-            row.DefaultCellStyle.BackColor = Color.FromArgb(239, 246, 255);
+            row.DefaultCellStyle.BackColor = ThemeColors.SecondaryBtnBg;
             row.Cells["ColStatus"].Style.ForeColor = ThemeColors.PrimaryDark;
         }
         else
         {
-            row.DefaultCellStyle.BackColor = Color.FromArgb(248, 250, 252);
+            row.DefaultCellStyle.BackColor = ThemeColors.SecondaryBtnBg;
             row.Cells["ColStatus"].Style.ForeColor = ThemeColors.TextSecondary;
         }
 
