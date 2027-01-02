@@ -457,57 +457,66 @@ public sealed class TienIchSyncForm : Form
         AppendLog($"=== Bắt đầu '{action.FullDisplayLabel}' trên {_targets.Count} tiến trình (TK phụ={(syncSub ? "Có" : "Không")}) ===");
         DebugLogger.Info($"[Tiện ích] Bắt đầu '{action.FullDisplayLabel}' trên {_targets.Count} tiến trình (SubAcc={syncSub}).");
 
-        int delayMs = Math.Max(100, _getDelayMs());
         int okProcesses = 0;
         int errProcesses = 0;
         int totalAccountsOk = 0;
         int totalAccountsSkipped = 0;
         int totalAccounts = 0;
+        int completed = 0;
 
         try
         {
-            for (int i = 0; i < _targets.Count; i++)
+            // Mỗi tiến trình có cửa sổ UIA riêng: chạy song song tối đa 4 tiến trình (không chiếm chuột, không giãn cách giữa các tiến trình độc lập).
+            using var slots = new SemaphoreSlim(Math.Min(4, Math.Max(1, _targets.Count)));
+            var workers = _targets.Select(async target =>
             {
-                ct.ThrowIfCancellationRequested();
-                var target = _targets[i];
-
-                string stepMsg = $"[Tiện ích: {action.FullDisplayLabel}] [{i + 1}/{_targets.Count}] → PID {target.ProcessId} ({target.Title})...";
-                _lblStatus.Text = stepMsg;
-                _lblStatus.ForeColor = ThemeColors.Primary;
-                _onMainStatus(stepMsg, ThemeColors.Primary);
-
-                var res = await UiAutomationHelper.ExecuteTienIchActionOnWindowAsync(
-                    target.Hwnd,
-                    target.ProcessId,
-                    action,
-                    syncSub,
-                    ct);
-
-                _progressBar.Value = Math.Min(i + 1, _progressBar.Maximum);
-                totalAccountsOk += res.AccountsSucceeded;
-                totalAccountsSkipped += res.AccountsSkipped;
-                totalAccounts += res.AccountsTotal;
-
-                string skipPart = res.AccountsSkipped > 0 ? $", Bỏ qua {res.AccountsSkipped} TK (trống >20 ô)" : string.Empty;
-
-                if (res.Ok)
+                await slots.WaitAsync(ct);
+                try
                 {
-                    okProcesses++;
-                    string line = $"OK [{i + 1}/{_targets.Count}] PID={target.ProcessId} ({target.Title}): Mở/chạy {res.AccountsSucceeded}/{res.AccountsTotal} TK{skipPart}.";
-                    AppendLog(line);
-                    DebugLogger.Info($"[Tiện ích] {line}");
-                }
-                else
-                {
-                    errProcesses++;
-                    string line = $"LỖI [{i + 1}/{_targets.Count}] PID={target.ProcessId} ({target.Title}): {res.AccountsSucceeded}/{res.AccountsTotal} TK{skipPart} — {res.Error}";
-                    AppendLog(line);
-                    DebugLogger.Warn($"[Tiện ích] {line}");
-                }
+                    ct.ThrowIfCancellationRequested();
 
-                if (delayMs > 0 && i < _targets.Count - 1)
-                    await Task.Delay(delayMs, ct);
-            }
+                    string stepMsg = $"[Tiện ích: {action.FullDisplayLabel}] → PID {target.ProcessId} ({target.Title})...";
+                    _lblStatus.Text = stepMsg;
+                    _lblStatus.ForeColor = ThemeColors.Primary;
+                    _onMainStatus(stepMsg, ThemeColors.Primary);
+
+                    var res = await Task.Run(() => UiAutomationHelper.ExecuteTienIchActionOnWindowAsync(
+                        target.Hwnd,
+                        target.ProcessId,
+                        action,
+                        syncSub,
+                        ct));
+
+                    completed++;
+                    _progressBar.Value = Math.Min(completed, _progressBar.Maximum);
+                    totalAccountsOk += res.AccountsSucceeded;
+                    totalAccountsSkipped += res.AccountsSkipped;
+                    totalAccounts += res.AccountsTotal;
+
+                    string skipPart = res.AccountsSkipped > 0 ? $", Bỏ qua {res.AccountsSkipped} TK (trống >20 ô)" : string.Empty;
+
+                    if (res.Ok)
+                    {
+                        okProcesses++;
+                        string line = $"OK [{completed}/{_targets.Count}] PID={target.ProcessId} ({target.Title}): Mở/chạy {res.AccountsSucceeded}/{res.AccountsTotal} TK{skipPart}.";
+                        AppendLog(line);
+                        DebugLogger.Info($"[Tiện ích] {line}");
+                    }
+                    else
+                    {
+                        errProcesses++;
+                        string line = $"LỖI [{completed}/{_targets.Count}] PID={target.ProcessId} ({target.Title}): {res.AccountsSucceeded}/{res.AccountsTotal} TK{skipPart} — {res.Error}";
+                        AppendLog(line);
+                        DebugLogger.Warn($"[Tiện ích] {line}");
+                    }
+                }
+                finally
+                {
+                    slots.Release();
+                }
+            }).ToArray();
+
+            await Task.WhenAll(workers);
 
             string totalSkipNote = totalAccountsSkipped > 0 ? $", bỏ qua {totalAccountsSkipped} TK" : string.Empty;
             string finalMsg = errProcesses == 0

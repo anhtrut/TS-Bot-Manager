@@ -762,85 +762,103 @@ public sealed class ScriptTrainSyncForm : Form
         AppendLog($"=== Bắt đầu đồng bộ Script Train tới {_targets.Count} tiến trình ===");
         DebugLogger.Info($"[Script Train] Bắt đầu đồng bộ tới {_targets.Count} tiến trình (Bãi1={spec.Spot1.ApplyThisSpot}, Bãi2={spec.Spot2.ApplyThisSpot}, Bãi3={spec.Spot3.ApplyThisSpot}, Mode={runMode}).");
 
-        int delayMs = Math.Max(100, _getDelayMs());
         int okProcesses = 0;
         int errProcesses = 0;
+        int completed = 0;
 
         try
         {
-            for (int i = 0; i < _targets.Count; i++)
+            // Mỗi tiến trình có cửa sổ UIA riêng: chạy song song tối đa 4 tiến trình (không chiếm chuột, không giãn cách giữa các tiến trình độc lập).
+            using var slots = new SemaphoreSlim(Math.Min(4, Math.Max(1, _targets.Count)));
+            var workers = _targets.Select(async target =>
             {
-                ct.ThrowIfCancellationRequested();
-                var target = _targets[i];
-
-                string stepMsg = $"Đang đồng bộ Script Train [{i + 1}/{_targets.Count}] → PID {target.ProcessId} ({target.Title})...";
-                _lblProgressStatus.Text = stepMsg;
-                _lblProgressStatus.ForeColor = ThemeColors.Primary;
-                _onMainStatus(stepMsg, ThemeColors.Primary);
-
-                var res = await UiAutomationHelper.SyncAndVerifyScriptTrainOnWindowAsync(
-                    target.Hwnd,
-                    target.ProcessId,
-                    spec,
-                    ct);
-
-                _progressBar.Value = Math.Min(i + 1, _progressBar.Maximum);
-
-                if (!res.Ok || !string.IsNullOrEmpty(res.Error))
+                await slots.WaitAsync(ct);
+                try
                 {
-                    errProcesses++;
-                    string line = $"✗ [{i + 1}/{_targets.Count}] PID={target.ProcessId} ({target.Title}): LỖI — {res.Error}";
-                    AppendLog(line);
-                    DebugLogger.Error($"[Script Train] {line}");
-                }
-                else if (res.Mismatches.Count == 0)
-                {
-                    okProcesses++;
-                    string line = $"✓ [{i + 1}/{_targets.Count}] PID={target.ProcessId} ({target.Title}): KHỚP 100% ({res.MatchedChecks}/{res.TotalChecks} mục kiểm tra).";
-                    AppendLog(line);
-                    DebugLogger.Info($"[Script Train] {line}");
-                }
-                else
-                {
-                    errProcesses++;
-                    string line = $"⚠ [{i + 1}/{_targets.Count}] PID={target.ProcessId} ({target.Title}): Khớp {res.MatchedChecks}/{res.TotalChecks} — Lệch: {string.Join("; ", res.Mismatches.Take(4))}";
-                    AppendLog(line);
-                    DebugLogger.Warn($"[Script Train] {line}");
-                }
+                    ct.ThrowIfCancellationRequested();
 
-                if (delayMs > 0 && i < _targets.Count - 1)
-                    await Task.Delay(delayMs, ct);
-            }
+                    string stepMsg = $"Đang đồng bộ Script Train → PID {target.ProcessId} ({target.Title})...";
+                    _lblProgressStatus.Text = stepMsg;
+                    _lblProgressStatus.ForeColor = ThemeColors.Primary;
+                    _onMainStatus(stepMsg, ThemeColors.Primary);
+
+                    var res = await Task.Run(() => UiAutomationHelper.SyncAndVerifyScriptTrainOnWindowAsync(
+                        target.Hwnd,
+                        target.ProcessId,
+                        spec,
+                        ct));
+
+                    completed++;
+                    _progressBar.Value = Math.Min(completed, _progressBar.Maximum);
+
+                    if (!res.Ok || !string.IsNullOrEmpty(res.Error))
+                    {
+                        errProcesses++;
+                        string line = $"✗ [{completed}/{_targets.Count}] PID={target.ProcessId} ({target.Title}): LỖI — {res.Error}";
+                        AppendLog(line);
+                        DebugLogger.Error($"[Script Train] {line}");
+                    }
+                    else if (res.Mismatches.Count == 0)
+                    {
+                        okProcesses++;
+                        string line = $"✓ [{completed}/{_targets.Count}] PID={target.ProcessId} ({target.Title}): KHỚP 100% ({res.MatchedChecks}/{res.TotalChecks} mục kiểm tra).";
+                        AppendLog(line);
+                        DebugLogger.Info($"[Script Train] {line}");
+                    }
+                    else
+                    {
+                        errProcesses++;
+                        string line = $"⚠ [{completed}/{_targets.Count}] PID={target.ProcessId} ({target.Title}): Khớp {res.MatchedChecks}/{res.TotalChecks} — Lệch: {string.Join("; ", res.Mismatches.Take(4))}";
+                        AppendLog(line);
+                        DebugLogger.Warn($"[Script Train] {line}");
+                    }
+                }
+                finally
+                {
+                    slots.Release();
+                }
+            }).ToArray();
+
+            await Task.WhenAll(workers);
 
             // BƯỚC CUỐI: Bấm F2 (Lưu Nhanh) cho tất cả các tiến trình giống Setting Tự Động
             AppendLog($"--- Đang tự động Lưu Nhanh (F2) cho {_targets.Count} tiến trình... ---");
             int savedOk = 0;
-            for (int i = 0; i < _targets.Count; i++)
+            int f2Completed = 0;
+
+            using var f2Slots = new SemaphoreSlim(Math.Min(4, Math.Max(1, _targets.Count)));
+            var f2Workers = _targets.Select(async target =>
             {
-                ct.ThrowIfCancellationRequested();
-                var target = _targets[i];
-
-                string f2Msg = $"Đang Lưu Nhanh (F2) [{i + 1}/{_targets.Count}] → PID {target.ProcessId} ({target.Title})...";
-                _lblProgressStatus.Text = f2Msg;
-                _onMainStatus(f2Msg, ThemeColors.Primary);
-
-                var (f2Ok, f2Method, f2Err) = await UiAutomationHelper.QuickSaveF2WindowAsync(target.Hwnd, target.ProcessId, ct);
-                _progressBar.Value = Math.Min(_targets.Count + i + 1, _progressBar.Maximum);
-
-                if (f2Ok)
+                await f2Slots.WaitAsync(ct);
+                try
                 {
-                    savedOk++;
-                    DebugLogger.Info($"[Script Train - F2] PID={target.ProcessId}: Đã lưu ({f2Method}).");
-                }
-                else
-                {
-                    AppendLog($"⚠ Lưu F2 PID={target.ProcessId} lỗi: {f2Err}");
-                    DebugLogger.Warn($"[Script Train - F2] PID={target.ProcessId}: Lỗi ({f2Err}).");
-                }
+                    ct.ThrowIfCancellationRequested();
+                    string f2Msg = $"Đang Lưu Nhanh (F2) → PID {target.ProcessId} ({target.Title})...";
+                    _lblProgressStatus.Text = f2Msg;
+                    _onMainStatus(f2Msg, ThemeColors.Primary);
 
-                if (i < _targets.Count - 1)
-                    await Task.Delay(Math.Min(delayMs, 350), ct);
-            }
+                    var (f2Ok, f2Method, f2Err) = await Task.Run(() => UiAutomationHelper.QuickSaveF2WindowAsync(target.Hwnd, target.ProcessId, ct));
+                    f2Completed++;
+                    _progressBar.Value = Math.Min(_targets.Count + f2Completed, _progressBar.Maximum);
+
+                    if (f2Ok)
+                    {
+                        savedOk++;
+                        DebugLogger.Info($"[Script Train - F2] PID={target.ProcessId}: Đã lưu ({f2Method}).");
+                    }
+                    else
+                    {
+                        AppendLog($"⚠ Lưu F2 PID={target.ProcessId} lỗi: {f2Err}");
+                        DebugLogger.Warn($"[Script Train - F2] PID={target.ProcessId}: Lỗi ({f2Err}).");
+                    }
+                }
+                finally
+                {
+                    f2Slots.Release();
+                }
+            }).ToArray();
+
+            await Task.WhenAll(f2Workers);
 
             AppendLog($"✓ Đã bấm Lưu Nhanh (F2) xong cho {savedOk}/{_targets.Count} tiến trình.");
 

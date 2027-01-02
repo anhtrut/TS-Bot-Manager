@@ -1064,88 +1064,107 @@ public sealed class CheckLoForm : Form
         _progressBar.Value = 0;
 
         IntPtr botTopHwnd = Handle;
-        int delayMs = Math.Min(Math.Max(100, _getDelayMs()), 350);
         int errorProcesses = 0;
         int sessionBought = 0;
         int sessionFailed = 0;
 
         // Chỉ loại khỏi _buyableEntries những món ĐÃ MUA THÀNH CÔNG; món bị lỗi vẫn giữ lại để người dùng chọn mua lại!
         var boughtEntriesToRemove = new List<(string RowKey, FurnaceCheckReportEntry Entry)>();
+        object buyLock = new();
 
         DebugLogger.Info($"=== Bắt đầu [Mua ngay] cho {selectedPairs.Count} item trên {windowGroups.Count} tiến trình ===");
 
         try
         {
-            for (int i = 0; i < windowGroups.Count; i++)
+            // Mỗi tiến trình có cửa sổ UIA riêng: mua song song tối đa 4 tiến trình
+            // (cổng chuột ngắn được xếp hàng tuần tự bên trong RespectfulZOrderDoubleClickElementAsync nên không giành nhau).
+            using var slots = new SemaphoreSlim(Math.Min(4, Math.Max(1, windowGroups.Count)));
+            int started = 0;
+            int completed = 0;
+
+            var workers = windowGroups.Select(async grp =>
             {
-                ct.ThrowIfCancellationRequested();
-                var grp = windowGroups[i];
-                uint pid = grp.Key;
-                var pairsForProc = grp.ToList();
-                var entriesForProc = pairsForProc.Select(p => p.Entry).ToList();
-                var target = _targets.FirstOrDefault(t => t.ProcessId == pid);
-
-                _progressBar.Value = i;
-
-                if (target is null)
+                await slots.WaitAsync(ct);
+                try
                 {
-                    errorProcesses++;
-                    foreach (var pair in pairsForProc)
+                    ct.ThrowIfCancellationRequested();
+                    uint pid = grp.Key;
+                    var pairsForProc = grp.ToList();
+                    var entriesForProc = pairsForProc.Select(p => p.Entry).ToList();
+                    var target = _targets.FirstOrDefault(t => t.ProcessId == pid);
+                    int order = Interlocked.Increment(ref started);
+
+                    if (target is null)
                     {
-                        sessionFailed++;
-                        ApplyBuyUpdateByKeyThreadSafe(pair.RowKey, pair.Entry with { Status = FurnaceCheckActionStatus.BuyFailed, Note = "Không tìm thấy cửa sổ tiến trình." });
+                        errorProcesses++;
+                        lock (buyLock)
+                        {
+                            foreach (var pair in pairsForProc)
+                            {
+                                sessionFailed++;
+                                ApplyBuyUpdateByKeyThreadSafe(pair.RowKey, pair.Entry with { Status = FurnaceCheckActionStatus.BuyFailed, Note = "Không tìm thấy cửa sổ tiến trình." });
+                            }
+                        }
+                        return;
                     }
-                    continue;
-                }
 
-                string procDisplay = string.IsNullOrWhiteSpace(target.Title) ? $"PID {pid}" : target.Title;
-                SetLocalStatus($"[Mua ngay] [{i + 1}/{windowGroups.Count}] {procDisplay} ({entriesForProc.Count} item)...", ThemeColors.Primary);
-                _onMainStatus($"[Check Lò - Mua ngay] [{i + 1}/{windowGroups.Count}] {procDisplay}...", ThemeColors.Primary);
+                    string procDisplay = string.IsNullOrWhiteSpace(target.Title) ? $"PID {pid}" : target.Title;
+                    SetLocalStatus($"[Mua ngay] [{order}/{windowGroups.Count}] {procDisplay} ({entriesForProc.Count} item)...", ThemeColors.Primary);
+                    _onMainStatus($"[Check Lò - Mua ngay] [{order}/{windowGroups.Count}] {procDisplay}...", ThemeColors.Primary);
 
-                var res = await UiAutomationHelper.ExecuteBuyFromCheckedEntriesOnWindowAsync(
-                    target.Hwnd,
-                    target.ProcessId,
-                    procDisplay,
-                    entriesForProc,
-                    botTopHwnd,
-                    onEntryProcessed: processedEntry =>
+                    var res = await Task.Run(() => UiAutomationHelper.ExecuteBuyFromCheckedEntriesOnWindowAsync(
+                        target.Hwnd,
+                        target.ProcessId,
+                        procDisplay,
+                        entriesForProc,
+                        botTopHwnd,
+                        onEntryProcessed: processedEntry =>
+                        {
+                            string rowKey;
+                            lock (buyLock)
+                            {
+                                var matchedPair = pairsForProc.FirstOrDefault(p =>
+                                    p.Entry.ProcessId == processedEntry.ProcessId
+                                    && p.Entry.AccountSlot == processedEntry.AccountSlot
+                                    && string.Equals(p.Entry.FurnaceShortName, processedEntry.FurnaceShortName, StringComparison.OrdinalIgnoreCase)
+                                    && string.Equals(p.Entry.ItemId, processedEntry.ItemId, StringComparison.Ordinal)
+                                    && !boughtEntriesToRemove.Contains(p));
+
+                                rowKey = matchedPair.RowKey ?? FindFallbackRowKey(processedEntry, selectedKeys);
+
+                                if (processedEntry.Status == FurnaceCheckActionStatus.AutoBought)
+                                {
+                                    sessionBought++;
+                                    if (matchedPair.RowKey is not null)
+                                        boughtEntriesToRemove.Add(matchedPair);
+                                }
+                                else
+                                {
+                                    sessionFailed++;
+                                }
+                            }
+
+                            ApplyBuyUpdateByKeyThreadSafe(rowKey, processedEntry);
+                        },
+                        onProgressText: msg => SetLocalStatusThreadSafe($"[Mua ngay] {msg}", ThemeColors.Primary),
+                        ct));
+
+                    if (!res.Success && !string.IsNullOrWhiteSpace(res.Error))
                     {
-                        var matchedPair = pairsForProc.FirstOrDefault(p =>
-                            p.Entry.ProcessId == processedEntry.ProcessId
-                            && p.Entry.AccountSlot == processedEntry.AccountSlot
-                            && string.Equals(p.Entry.FurnaceShortName, processedEntry.FurnaceShortName, StringComparison.OrdinalIgnoreCase)
-                            && string.Equals(p.Entry.ItemId, processedEntry.ItemId, StringComparison.Ordinal)
-                            && !boughtEntriesToRemove.Contains(p));
+                        errorProcesses++;
+                        DebugLogger.Warn($"[Check Lò - Mua ngay] PID={pid}: {res.Error}");
+                    }
 
-                        string rowKey = matchedPair.RowKey ?? FindFallbackRowKey(processedEntry, selectedKeys);
-
-                        if (processedEntry.Status == FurnaceCheckActionStatus.AutoBought)
-                        {
-                            sessionBought++;
-                            if (matchedPair.RowKey is not null)
-                                boughtEntriesToRemove.Add(matchedPair);
-                        }
-                        else
-                        {
-                            sessionFailed++;
-                        }
-
-                        ApplyBuyUpdateByKeyThreadSafe(rowKey, processedEntry);
-                    },
-                    onProgressText: msg => SetLocalStatusThreadSafe($"[Mua ngay] [{i + 1}/{windowGroups.Count}] {msg}", ThemeColors.Primary),
-                    ct);
-
-                if (!res.Success && !string.IsNullOrWhiteSpace(res.Error))
-                {
-                    errorProcesses++;
-                    DebugLogger.Warn($"[Check Lò - Mua ngay] PID={pid}: {res.Error}");
+                    completed++;
+                    _progressBar.Value = Math.Min(completed, _progressBar.Maximum);
                 }
+                finally
+                {
+                    slots.Release();
+                }
+            }).ToArray();
 
-                _progressBar.Value = i + 1;
-
-                if (i < windowGroups.Count - 1 && delayMs > 0)
-                    await Task.Delay(delayMs, ct);
-            }
+            await Task.WhenAll(workers);
 
             foreach (var bought in boughtEntriesToRemove)
                 _buyableEntries.Remove(bought);

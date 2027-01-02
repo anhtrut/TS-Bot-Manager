@@ -581,8 +581,6 @@ public sealed class PremiumSyncForm : Form
         IReadOnlyList<AutoScheduleTabSyncSpec> specs,
         string actionDescription)
     {
-        int delayMs = Math.Max(100, _getDelayMs());
-
         _execCts?.Cancel();
         _execCts = new CancellationTokenSource();
         CancellationToken ct = _execCts.Token;
@@ -594,42 +592,52 @@ public sealed class PremiumSyncForm : Form
         int succeeded = 0;
         int failed = 0;
         int totalApplied = 0;
+        int completed = 0;
 
         DebugLogger.Info($"[Premium Giả lập] {actionDescription} tới {_targets.Count} tiến trình.");
 
         try
         {
-            for (int i = 0; i < _targets.Count; i++)
+            // Mỗi tiến trình có cửa sổ UIA riêng: chạy song song tối đa 4 tiến trình (không chiếm chuột, không giãn cách giữa các tiến trình độc lập).
+            using var slots = new SemaphoreSlim(Math.Min(4, Math.Max(1, _targets.Count)));
+            var workers = _targets.Select(async target =>
             {
-                ct.ThrowIfCancellationRequested();
-                var target = _targets[i];
-                string stepMsg = $"{actionDescription} [{i + 1}/{_targets.Count}] → PID {target.ProcessId} ({target.Title})...";
-                SetLocalStatus(stepMsg, ThemeColors.Primary);
-                _onMainStatus(stepMsg, ThemeColors.Primary);
-
-                var res = await UiAutomationHelper.SyncPremiumOnWindowAsync(
-                    target.Hwnd,
-                    target.ProcessId,
-                    specs,
-                    ct);
-
-                _progressBar.Value = Math.Min(i + 1, _progressBar.Maximum);
-
-                if (res.Success)
+                await slots.WaitAsync(ct);
+                try
                 {
-                    succeeded++;
-                    totalApplied += res.AppliedCount;
-                    DebugLogger.Info($"[Premium Giả lập] [{i + 1}/{_targets.Count}] PID={target.ProcessId}: OK ({res.AppliedCount} mục).");
-                }
-                else
-                {
-                    failed++;
-                    DebugLogger.Warn($"[Premium Giả lập] [{i + 1}/{_targets.Count}] PID={target.ProcessId}: Lỗi — {res.Error}");
-                }
+                    ct.ThrowIfCancellationRequested();
+                    string stepMsg = $"{actionDescription} → PID {target.ProcessId} ({target.Title})...";
+                    SetLocalStatus(stepMsg, ThemeColors.Primary);
+                    _onMainStatus(stepMsg, ThemeColors.Primary);
 
-                if (delayMs > 0 && i < _targets.Count - 1)
-                    await Task.Delay(delayMs, ct);
-            }
+                    var res = await Task.Run(() => UiAutomationHelper.SyncPremiumOnWindowAsync(
+                        target.Hwnd,
+                        target.ProcessId,
+                        specs,
+                        ct));
+
+                    completed++;
+                    _progressBar.Value = Math.Min(completed, _progressBar.Maximum);
+
+                    if (res.Success)
+                    {
+                        succeeded++;
+                        totalApplied += res.AppliedCount;
+                        DebugLogger.Info($"[Premium Giả lập] [{completed}/{_targets.Count}] PID={target.ProcessId}: OK ({res.AppliedCount} mục).");
+                    }
+                    else
+                    {
+                        failed++;
+                        DebugLogger.Warn($"[Premium Giả lập] [{completed}/{_targets.Count}] PID={target.ProcessId}: Lỗi — {res.Error}");
+                    }
+                }
+                finally
+                {
+                    slots.Release();
+                }
+            }).ToArray();
+
+            await Task.WhenAll(workers);
 
             if (failed == 0)
             {

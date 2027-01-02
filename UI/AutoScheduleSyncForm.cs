@@ -593,7 +593,6 @@ public sealed class AutoScheduleSyncForm : Form
         string actionDescription)
     {
         bool applySubAccounts = _chkApplySubAccounts.Checked;
-        int delayMs = Math.Max(80, _getDelayMs());
 
         _isExecuting = true;
         _execCts?.Cancel();
@@ -607,45 +606,55 @@ public sealed class AutoScheduleSyncForm : Form
         int succeeded = 0;
         int failed = 0;
         string? lastErr = null;
+        int completed = 0;
 
         DebugLogger.Info($"[Lịch tự động] {actionDescription} tới {_targets.Count} tiến trình (TK phụ={applySubAccounts}).");
 
         try
         {
-            for (int i = 0; i < _targets.Count; i++)
+            // Mỗi tiến trình có cửa sổ UIA riêng: chạy song song tối đa 4 tiến trình (không chiếm chuột, không giãn cách giữa các tiến trình độc lập).
+            using var slots = new SemaphoreSlim(Math.Min(4, Math.Max(1, _targets.Count)));
+            var workers = _targets.Select(async target =>
             {
-                ct.ThrowIfCancellationRequested();
-                var target = _targets[i];
-
-                string stepMsg = $"{actionDescription} [{i + 1}/{_targets.Count}] → PID {target.ProcessId} ({target.Title})...";
-                _lblStatus.Text = stepMsg;
-                _lblStatus.ForeColor = ThemeColors.Primary;
-                _onMainStatus(stepMsg, ThemeColors.Primary);
-
-                var res = await UiAutomationHelper.SyncAutoScheduleOnWindowAsync(
-                    target.Hwnd,
-                    target.ProcessId,
-                    specs,
-                    applySubAccounts,
-                    ct);
-
-                _progressBar.Value = Math.Min(i + 1, _progressBar.Maximum);
-
-                if (res.Success)
+                await slots.WaitAsync(ct);
+                try
                 {
-                    succeeded++;
-                    DebugLogger.Info($"[Lịch tự động] [{i + 1}/{_targets.Count}] PID={target.ProcessId}: OK ({res.AccountsSynced} TK, {res.AppliedCount} mục).");
-                }
-                else
-                {
-                    failed++;
-                    lastErr = res.Error ?? "Thao tác thất bại.";
-                    DebugLogger.Warn($"[Lịch tự động] [{i + 1}/{_targets.Count}] PID={target.ProcessId}: LỖI -> {lastErr}");
-                }
+                    ct.ThrowIfCancellationRequested();
 
-                if (delayMs > 0 && i < _targets.Count - 1)
-                    await Task.Delay(delayMs, ct);
-            }
+                    string stepMsg = $"{actionDescription} → PID {target.ProcessId} ({target.Title})...";
+                    _lblStatus.Text = stepMsg;
+                    _lblStatus.ForeColor = ThemeColors.Primary;
+                    _onMainStatus(stepMsg, ThemeColors.Primary);
+
+                    var res = await Task.Run(() => UiAutomationHelper.SyncAutoScheduleOnWindowAsync(
+                        target.Hwnd,
+                        target.ProcessId,
+                        specs,
+                        applySubAccounts,
+                        ct));
+
+                    completed++;
+                    _progressBar.Value = Math.Min(completed, _progressBar.Maximum);
+
+                    if (res.Success)
+                    {
+                        succeeded++;
+                        DebugLogger.Info($"[Lịch tự động] [{completed}/{_targets.Count}] PID={target.ProcessId}: OK ({res.AccountsSynced} TK, {res.AppliedCount} mục).");
+                    }
+                    else
+                    {
+                        failed++;
+                        lastErr = res.Error ?? "Thao tác thất bại.";
+                        DebugLogger.Warn($"[Lịch tự động] [{completed}/{_targets.Count}] PID={target.ProcessId}: LỖI -> {lastErr}");
+                    }
+                }
+                finally
+                {
+                    slots.Release();
+                }
+            }).ToArray();
+
+            await Task.WhenAll(workers);
 
             if (failed == 0)
             {

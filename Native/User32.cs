@@ -153,6 +153,13 @@ public static partial class User32
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    public struct LASTINPUTINFO
+    {
+        public uint cbSize;
+        public uint dwTime;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     public struct INPUT
     {
         public uint type;
@@ -329,6 +336,23 @@ public static partial class User32
     [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool GetCursorPos(out POINT lpPoint);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static partial bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+    /// <summary>
+    /// Số mili-giây kể từ lần cuối người dùng thao tác chuột/bàn phím.
+    /// Dùng để nhường chuột cho người dùng thay vì giật con trỏ khỏi tay họ.
+    /// </summary>
+    public static int GetUserIdleMilliseconds()
+    {
+        var lii = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf<LASTINPUTINFO>() };
+        if (!GetLastInputInfo(ref lii))
+            return int.MaxValue;
+
+        return unchecked((int)((uint)Environment.TickCount - lii.dwTime));
+    }
 
     [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -521,95 +545,6 @@ public static partial class User32
             || (GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0;
     }
 
-    /// <summary>
-    /// Gửi thao tác Click chuột trái (có thể giữ kèm phím Shift phần cứng qua SendInput) tại tọa độ màn hình.
-    /// Đảm bảo WPF Keyboard.Modifiers & ModifierKeys.Shift nhận diện chính xác 100%.
-    /// </summary>
-    public static async Task SendHardwareClickAsync(int screenX, int screenY, bool holdShift, CancellationToken ct)
-    {
-        int cbSize = Marshal.SizeOf<INPUT>();
-        ushort shiftScan = (ushort)MapVirtualKey((uint)VK_LSHIFT, MAPVK_VK_TO_VSC);
-
-        if (holdShift)
-        {
-            var shiftDown = new[]
-            {
-                new INPUT
-                {
-                    type = INPUT_KEYBOARD,
-                    u = new INPUTUNION
-                    {
-                        ki = new KEYBDINPUT
-                        {
-                            wVk = (ushort)VK_LSHIFT,
-                            wScan = shiftScan,
-                            dwFlags = 0
-                        }
-                    }
-                }
-            };
-            SendInput(1, shiftDown, cbSize);
-            await Task.Delay(25, ct);
-        }
-
-        try
-        {
-            SetCursorPos(screenX, screenY);
-            await Task.Delay(20, ct);
-
-            var mouseDown = new[]
-            {
-                new INPUT
-                {
-                    type = INPUT_MOUSE,
-                    u = new INPUTUNION
-                    {
-                        mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTDOWN }
-                    }
-                }
-            };
-            var mouseUp = new[]
-            {
-                new INPUT
-                {
-                    type = INPUT_MOUSE,
-                    u = new INPUTUNION
-                    {
-                        mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTUP }
-                    }
-                }
-            };
-
-            SendInput(1, mouseDown, cbSize);
-            await Task.Delay(30, ct);
-            SendInput(1, mouseUp, cbSize);
-            await Task.Delay(25, ct);
-        }
-        finally
-        {
-            if (holdShift)
-            {
-                var shiftUp = new[]
-                {
-                    new INPUT
-                    {
-                        type = INPUT_KEYBOARD,
-                        u = new INPUTUNION
-                        {
-                            ki = new KEYBDINPUT
-                            {
-                                wVk = (ushort)VK_LSHIFT,
-                                wScan = shiftScan,
-                                dwFlags = KEYEVENTF_KEYUP
-                            }
-                        }
-                    }
-                };
-                SendInput(1, shiftUp, cbSize);
-            }
-        }
-    }
-
     public static bool HasTopMostStyle(IntPtr hWnd)
     {
         if (!IsWindow(hWnd))
@@ -714,69 +649,6 @@ public static partial class User32
                 AttachThreadInput(curTid, targetTid, false);
             if (attachedFg)
                 AttachThreadInput(curTid, fgTid, false);
-        }
-    }
-
-    /// <summary>
-    /// Gửi thao tác Double-Click chuột trái chuẩn Windows bằng SendInput tại tọa độ màn hình (screenX, screenY),
-    /// sau đó tự động trả con trỏ chuột về đúng vị trí cũ ngay lập tức.
-    /// Đảm bảo WPF DataGrid / ListView nhận chính xác MouseDoubleClick (ClickCount = 2).
-    /// </summary>
-    public static async Task<bool> SendHardwareDoubleClickAsync(int screenX, int screenY, CancellationToken ct)
-    {
-        int cbSize = Marshal.SizeOf<INPUT>();
-        bool hasOrigPos = GetCursorPos(out var origPos);
-
-        var leftDown = new[]
-        {
-            new INPUT
-            {
-                type = INPUT_MOUSE,
-                u = new INPUTUNION
-                {
-                    mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTDOWN }
-                }
-            }
-        };
-
-        var leftUp = new[]
-        {
-            new INPUT
-            {
-                type = INPUT_MOUSE,
-                u = new INPUTUNION
-                {
-                    mi = new MOUSEINPUT { dwFlags = MOUSEEVENTF_LEFTUP }
-                }
-            }
-        };
-
-        try
-        {
-            SetCursorPos(screenX, screenY);
-            await Task.Delay(30, ct);
-
-            // Click 1
-            uint s1 = SendInput(1, leftDown, cbSize);
-            await Task.Delay(25, ct);
-            uint s2 = SendInput(1, leftUp, cbSize);
-            await Task.Delay(45, ct);
-
-            // Đảm bảo tọa độ chuột giữ nguyên đúng điểm trước Click 2 để luôn nằm trong bán kính DoubleClick
-            SetCursorPos(screenX, screenY);
-
-            // Click 2 (trong vòng < 100ms -> Windows & WPF luôn tính ClickCount = 2!)
-            uint s3 = SendInput(1, leftDown, cbSize);
-            await Task.Delay(25, ct);
-            uint s4 = SendInput(1, leftUp, cbSize);
-            await Task.Delay(35, ct);
-
-            return s1 > 0 && s2 > 0 && s3 > 0 && s4 > 0;
-        }
-        finally
-        {
-            if (hasOrigPos)
-                SetCursorPos(origPos.X, origPos.Y);
         }
     }
 

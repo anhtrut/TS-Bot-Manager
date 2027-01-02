@@ -2,7 +2,7 @@
 
 ## Mục tiêu
 
-Thao tác từ các cửa sổ giả lập được gửi lần lượt đến đầy đủ các tiến trình đã chọn. Tự bấm Đồng ý, Có, Xác nhận, Yes hoặc OK khi xuất hiện hộp xác nhận, rồi tiếp tục xử lý thông báo kế tiếp.
+Thao tác từ các cửa sổ giả lập được gửi đến đầy đủ các tiến trình đã chọn, chạy song song tối đa 4 tiến trình độc lập cùng lúc (không chiếm chuột, không giãn cách giữa các tiến trình khác nhau). Tự bấm Đồng ý, Có, Xác nhận, Yes hoặc OK khi xuất hiện hộp xác nhận, rồi tiếp tục xử lý thông báo kế tiếp.
 
 ## Phạm vi
 

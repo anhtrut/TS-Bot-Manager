@@ -260,7 +260,9 @@ public sealed class MenuActionSyncForm : Form
 
         if (discovered.Count > 0)
         {
-            _lblStatus.Text = $"Đã tải {discovered.Count} mục '{_menuButtonText}'. Chọn 1 mục (hoặc double-click) để đồng bộ.";
+            _lblStatus.Text = _menuButtonText == "Tất cả"
+                ? $"Đã tải {discovered.Count} mục. Bấm một mục để thực hiện trên tất cả tiến trình."
+                : $"Đã tải {discovered.Count} mục '{_menuButtonText}'. Chọn 1 mục (hoặc double-click) để đồng bộ.";
             _lblStatus.ForeColor = ThemeColors.Primary;
         }
         else
@@ -324,12 +326,24 @@ public sealed class MenuActionSyncForm : Form
             btn.FlatAppearance.BorderColor = ThemeColors.Border;
             btn.FlatAppearance.MouseOverBackColor = ThemeColors.SecondaryBtnBg;
 
-            btn.Click += (_, _) => SelectItem(captured, btn);
-            btn.DoubleClick += async (_, _) =>
+            if (_menuButtonText == "Tất cả")
             {
-                SelectItem(captured, btn);
-                await ExecuteSelectedItemAsync();
-            };
+                btn.Click += async (_, _) =>
+                {
+                    if (_isExecuting) return;
+                    SelectItem(captured, btn);
+                    await ExecuteSelectedItemAsync();
+                };
+            }
+            else
+            {
+                btn.Click += (_, _) => SelectItem(captured, btn);
+                btn.DoubleClick += async (_, _) =>
+                {
+                    SelectItem(captured, btn);
+                    await ExecuteSelectedItemAsync();
+                };
+            }
 
             stack.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
             stack.Controls.Add(btn, 0, rowIndex++);
@@ -359,7 +373,7 @@ public sealed class MenuActionSyncForm : Form
         clickedBtn.FlatAppearance.BorderColor = ThemeColors.Primary;
 
         _lblSelectedItem.Text = $"Đang chọn: {itemText}";
-        _btnExecute.Enabled = !_isExecuting;
+        _btnExecute.Enabled = !_isExecuting && _menuButtonText != "Tất cả";
     }
 
     private async Task ExecuteSelectedItemAsync()
@@ -368,7 +382,6 @@ public sealed class MenuActionSyncForm : Form
             return;
 
         string chosenItem = _selectedItemText;
-        int delayMs = Math.Max(80, _getDelayMs());
 
         _isExecuting = true;
         _execCts?.Cancel();
@@ -384,46 +397,11 @@ public sealed class MenuActionSyncForm : Form
         string? lastErr = null;
 
         AppendLog($"=== Bắt đầu [{_menuButtonText}] '{chosenItem}' trên {_targets.Count} tiến trình ===");
-        DebugLogger.Info($"[{_menuButtonText}] Bắt đầu thực hiện '{chosenItem}' trên {_targets.Count} tiến trình (Delay={delayMs}ms)...");
+        DebugLogger.Info($"[{_menuButtonText}] Bắt đầu thực hiện '{chosenItem}' trên {_targets.Count} tiến trình (song song tối đa 4 tiến trình)...");
 
         try
         {
-            for (int i = 0; i < _targets.Count; i++)
-            {
-                ct.ThrowIfCancellationRequested();
-                var target = _targets[i];
-
-                string stepMsg = $"[{_menuButtonText}: {chosenItem}] [{i + 1}/{_targets.Count}] → PID {target.ProcessId} ({target.Title})...";
-                _lblStatus.Text = stepMsg;
-                _lblStatus.ForeColor = ThemeColors.Primary;
-                _onMainStatus(stepMsg, ThemeColors.Primary);
-
-                var (ok, method, err) = await UiAutomationHelper.ExecuteButtonMenuItemAsync(
-                    target.Hwnd,
-                    target.ProcessId,
-                    _menuButtonText,
-                    chosenItem,
-                    ct);
-
-                _progressBar.Value = Math.Min(i + 1, _progressBar.Maximum);
-
-                if (ok)
-                {
-                    succeeded++;
-                    AppendLog($"✓ [{i + 1}/{_targets.Count}] PID={target.ProcessId} ({target.Title}): OK ({method}).");
-                    DebugLogger.Info($"[{_menuButtonText}] [{i + 1}/{_targets.Count}] PID={target.ProcessId}: '{chosenItem}' OK ({method}).");
-                }
-                else
-                {
-                    failed++;
-                    lastErr = err ?? "Thất bại.";
-                    AppendLog($"✗ [{i + 1}/{_targets.Count}] PID={target.ProcessId} ({target.Title}): {lastErr}");
-                    DebugLogger.Warn($"[{_menuButtonText}] [{i + 1}/{_targets.Count}] PID={target.ProcessId}: '{chosenItem}' lỗi: {lastErr}");
-                }
-
-                if (delayMs > 0 && i < _targets.Count - 1)
-                    await Task.Delay(delayMs, ct);
-            }
+            (succeeded, failed, lastErr) = await ExecuteAllConcurrentlyAsync(chosenItem, ct);
 
             string finalMsg = failed == 0
                 ? $"Hoàn tất [{_menuButtonText}] '{chosenItem}' trên {succeeded}/{_targets.Count} tiến trình!"
@@ -457,6 +435,59 @@ public sealed class MenuActionSyncForm : Form
         }
     }
 
+    private async Task<(int Succeeded, int Failed, string? Error)> ExecuteAllConcurrentlyAsync(
+        string chosenItem, CancellationToken ct)
+    {
+        // Mỗi tiến trình có menu và hộp thoại riêng. Không mở hai menu cùng PID một lúc.
+        using var slots = new SemaphoreSlim(4);
+        int completed = 0;
+        int succeeded = 0;
+        int failed = 0;
+        string? lastError = null;
+
+        var workers = _targets.GroupBy(target => target.ProcessId).Select(async group =>
+        {
+            await slots.WaitAsync(ct);
+            try
+            {
+                foreach (var target in group)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var (ok, method, error) = await Task.Run(() =>
+                        UiAutomationHelper.ExecuteButtonMenuItemAsync(
+                            target.Hwnd, target.ProcessId, _menuButtonText, chosenItem, ct), ct);
+
+                    // Tiếp tục trên luồng giao diện để cập nhật trạng thái an toàn.
+                    completed++;
+                    _progressBar.Value = Math.Min(completed, _progressBar.Maximum);
+                    string status = $"[{_menuButtonText}: {chosenItem}] {completed}/{_targets.Count} hoàn tất";
+                    _lblStatus.Text = status;
+                    _onMainStatus(status, ThemeColors.Primary);
+                    if (ok)
+                    {
+                        succeeded++;
+                        AppendLog($"✓ PID={target.ProcessId} ({target.Title}): OK ({method}).");
+                        DebugLogger.Info($"[{_menuButtonText}] PID={target.ProcessId}: '{chosenItem}' OK ({method}).");
+                    }
+                    else
+                    {
+                        failed++;
+                        lastError = error ?? "Thất bại.";
+                        AppendLog($"✗ PID={target.ProcessId} ({target.Title}): {lastError}");
+                        DebugLogger.Warn($"[{_menuButtonText}] PID={target.ProcessId}: '{chosenItem}' lỗi: {lastError}");
+                    }
+                }
+            }
+            finally
+            {
+                slots.Release();
+            }
+        }).ToArray();
+
+        await Task.WhenAll(workers);
+        return (succeeded, failed, lastError);
+    }
+
     private void OnCancelOrStopClicked()
     {
         if (_isExecuting)
@@ -474,7 +505,7 @@ public sealed class MenuActionSyncForm : Form
     {
         _itemListHost.Enabled = !busy;
         _btnReload.Enabled = !busy;
-        _btnExecute.Enabled = !busy && !string.IsNullOrWhiteSpace(_selectedItemText);
+        _btnExecute.Enabled = !busy && _menuButtonText != "Tất cả" && !string.IsNullOrWhiteSpace(_selectedItemText);
         _btnCancel.Text = busy ? "Dừng" : "Đóng";
         _btnCancel.ForeColor = busy ? ThemeColors.Danger : ThemeColors.TextPrimary;
     }

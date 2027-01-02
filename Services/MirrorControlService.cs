@@ -76,6 +76,33 @@ public sealed class MirrorControlService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Chạy body song song trên nhiều tiến trình độc lập, giới hạn tối đa maxParallel cùng lúc.
+    /// </summary>
+    private static async Task RunWithSlotsAsync<T>(
+        IEnumerable<T> items,
+        int maxParallel,
+        Func<T, Task> body,
+        CancellationToken ct)
+    {
+        using var slots = new SemaphoreSlim(Math.Max(1, maxParallel));
+        var workers = items.Select(async item =>
+        {
+            await slots.WaitAsync(ct);
+            try
+            {
+                ct.ThrowIfCancellationRequested();
+                await body(item);
+            }
+            finally
+            {
+                slots.Release();
+            }
+        }).ToArray();
+
+        await Task.WhenAll(workers);
+    }
+
     public void ConfigureDelayProvider(Func<int> getDelayMs)
     {
         _getDelayMs = getDelayMs;
@@ -214,16 +241,16 @@ public sealed class MirrorControlService : IDisposable
                 return;
             }
 
-            int delayMs = Math.Max(150, _getDelayMs());
             int succeeded = 0;
             int failed = 0;
             string? lastErr = null;
+            int started = 0;
+            object resultLock = new();
 
-            for (int i = 0; i < slaves.Count; i++)
+            await RunWithSlotsAsync(slaves, 4, async slave =>
             {
-                ct.ThrowIfCancellationRequested();
-                var slave = slaves[i];
-                EmitStatus($"[Tất cả: '{chosenItem.NormalizedName}'] Đang chạy [{i + 1}/{slaves.Count}] → PID {slave.ProcessId} ({slave.Title})...", Color.FromArgb(37, 99, 235));
+                int order = Interlocked.Increment(ref started);
+                EmitStatus($"[Tất cả: '{chosenItem.NormalizedName}'] Đang chạy [{order}/{slaves.Count}] → PID {slave.ProcessId} ({slave.Title})...", Color.FromArgb(37, 99, 235));
 
                 var (items, openErr) = await UiAutomationHelper.OpenAllMenuAndScanItemsAsync(
                     slave.Hwnd,
@@ -233,39 +260,45 @@ public sealed class MirrorControlService : IDisposable
 
                 if (items.Count == 0)
                 {
-                    failed++;
-                    lastErr = openErr ?? "Không mở được menu 'Tất cả'.";
-                    DebugLogger.Warn($"[Tất cả] PID={slave.ProcessId}: THẤT BẠI mở menu -> {lastErr}");
+                    string err = openErr ?? "Không mở được menu 'Tất cả'.";
+                    lock (resultLock)
+                    {
+                        failed++;
+                        lastErr = err;
+                    }
+                    DebugLogger.Warn($"[Tất cả] PID={slave.ProcessId}: THẤT BẠI mở menu -> {err}");
+                    return;
+                }
+
+                var match = UiAutomationHelper.FindMatchingMenuItem(items, chosenItem);
+                if (match is null)
+                {
+                    string err = $"Không tìm thấy mục '{chosenItem.NormalizedName}' trong menu.";
+                    lock (resultLock)
+                    {
+                        failed++;
+                        lastErr = err;
+                    }
+                    DebugLogger.Warn($"[Tất cả] PID={slave.ProcessId}: {err}");
+                    return;
+                }
+
+                var (actOk, method, actErr) = await UiAutomationHelper.ActivateMenuItemAsync(match, ct, slave.ProcessId);
+                if (actOk)
+                {
+                    lock (resultLock) { succeeded++; }
+                    DebugLogger.Info($"[Tất cả] PID={slave.ProcessId}: THÀNH CÔNG '{match.NormalizedName}' ({method}).");
                 }
                 else
                 {
-                    var match = UiAutomationHelper.FindMatchingMenuItem(items, chosenItem);
-                    if (match is null)
+                    lock (resultLock)
                     {
                         failed++;
-                        lastErr = $"Không tìm thấy mục '{chosenItem.NormalizedName}' trong menu.";
-                        DebugLogger.Warn($"[Tất cả] PID={slave.ProcessId}: {lastErr}");
+                        lastErr = actErr;
                     }
-                    else
-                    {
-                        var (actOk, method, actErr) = await UiAutomationHelper.ActivateMenuItemAsync(match, ct, slave.ProcessId);
-                        if (actOk)
-                        {
-                            succeeded++;
-                            DebugLogger.Info($"[Tất cả] PID={slave.ProcessId}: THÀNH CÔNG '{match.NormalizedName}' ({method}).");
-                        }
-                        else
-                        {
-                            failed++;
-                            lastErr = actErr;
-                            DebugLogger.Warn($"[Tất cả] PID={slave.ProcessId}: THẤT BẠI kích hoạt '{match.NormalizedName}' -> {actErr}");
-                        }
-                    }
+                    DebugLogger.Warn($"[Tất cả] PID={slave.ProcessId}: THẤT BẠI kích hoạt '{match.NormalizedName}' -> {actErr}");
                 }
-
-                if (i < slaves.Count - 1 && delayMs > 0)
-                    await Task.Delay(delayMs, ct);
-            }
+            }, ct);
 
             int totalAll = slaves.Count + 1;
             if (failed == 0)
@@ -319,29 +352,27 @@ public sealed class MirrorControlService : IDisposable
 
         try
         {
-            int delayMs = Math.Min(Math.Max(80, _getDelayMs()), 180);
+            int started = 0;
+            object listLock = new();
 
             // 1. Mở sẵn cửa sổ "[ Setting Tự Động ]" trên tất cả các tiến trình slave trước (ngầm, không nhảy cửa sổ)
-            for (int i = 0; i < slaves.Count; i++)
+            await RunWithSlotsAsync(slaves, 4, async slave =>
             {
-                ct.ThrowIfCancellationRequested();
-                var slave = slaves[i];
-                EmitStatus($"Đang mở 'Setting Tự Động' [{i + 1}/{targets.Count}] → PID {slave.ProcessId}...", Color.FromArgb(37, 99, 235));
+                int order = Interlocked.Increment(ref started);
+                EmitStatus($"Đang mở 'Setting Tự Động' [{order}/{targets.Count}] → PID {slave.ProcessId}...", Color.FromArgb(37, 99, 235));
 
                 var (hwnd, isSep, err) = await UiAutomationHelper.OpenSettingAutoWindowAsync(slave.Hwnd, slave.ProcessId, ct);
                 if (hwnd != IntPtr.Zero)
                 {
-                    _settingSlaves.Add(new SlaveSettingState(slave, hwnd, isSep));
+                    lock (listLock)
+                        _settingSlaves.Add(new SlaveSettingState(slave, hwnd, isSep));
                     DebugLogger.Info($"[Setting Tự Động] Đã mở trên Slave PID={slave.ProcessId} (HWND=0x{hwnd.ToInt64():X8}, Riêng={isSep}).");
                 }
                 else
                 {
                     DebugLogger.Warn($"[Setting Tự Động] Không mở được trên Slave PID={slave.ProcessId}: {err}");
                 }
-
-                if (delayMs > 0)
-                    await Task.Delay(delayMs, ct);
-            }
+            }, ct);
 
             // 2. Mở trên Master cuối cùng và đưa lên trên cùng để người dùng thao tác
             EmitStatus($"Đang mở 'Setting Tự Động' trên tiến trình gốc PID {_settingMaster.ProcessId}...", Color.FromArgb(37, 99, 235));
@@ -511,15 +542,18 @@ public sealed class MirrorControlService : IDisposable
                 }
 
                 string opLabel = action.IsShiftClick ? "Shift+Click (ngầm)" : "Click (ngầm)";
-                int delayMs = Math.Min(Math.Max(60, _getDelayMs()), 250);
+                int slaveCount = _settingSlaves.Count;
 
                 int okCount = 0;
                 int failCount = 0;
+                object slaveUpdateLock = new();
 
-                for (int i = 0; i < _settingSlaves.Count; i++)
+                var indexedSlaves = _settingSlaves.Select((slave, index) => (Slave: slave, Index: index)).ToList();
+
+                await RunWithSlotsAsync(indexedSlaves, 4, async entry =>
                 {
                     ct.ThrowIfCancellationRequested();
-                    var slave = _settingSlaves[i];
+                    var slave = entry.Slave;
 
                     // Nếu cửa sổ Setting Tự Động trên slave chưa mở (và không phải lệnh Đóng) -> tự động mở lại ngầm
                     if (!isCloseBtn && !UiAutomationHelper.IsSettingUiStillOpen(slave.Target.ProcessId, slave.SettingHwnd, slave.Target.Hwnd, slave.IsSeparateWindow))
@@ -528,28 +562,29 @@ public sealed class MirrorControlService : IDisposable
                         if (reHwnd != IntPtr.Zero)
                         {
                             slave = new SlaveSettingState(slave.Target, reHwnd, reSep);
-                            _settingSlaves[i] = slave;
+                            lock (slaveUpdateLock)
+                            {
+                                if (entry.Index < _settingSlaves.Count)
+                                    _settingSlaves[entry.Index] = slave;
+                            }
                         }
                     }
 
                     var (ok, method, err) = await UiAutomationHelper.ApplySettingActionAsync(slave.SettingHwnd, action, ct);
                     if (ok)
                     {
-                        okCount++;
+                        lock (slaveUpdateLock) { okCount++; }
                         DebugLogger.Debug($"[Setting Tự Động] {opLabel} '{action.NormalizedName}' -> PID={slave.Target.ProcessId}: OK ({method}).");
                     }
                     else
                     {
-                        failCount++;
+                        lock (slaveUpdateLock) { failCount++; }
                         DebugLogger.Warn($"[Setting Tự Động] {opLabel} '{action.NormalizedName}' -> PID={slave.Target.ProcessId}: LỖI ({err}).");
                     }
-
-                    if (i < _settingSlaves.Count - 1 && delayMs > 0)
-                        await Task.Delay(delayMs, ct);
-                }
+                }, ct);
 
                 EmitStatus(
-                    $"[Setting Tự Động] Đã đồng bộ {opLabel} '{action.NormalizedName}' → {okCount}/{_settingSlaves.Count} tiến trình" +
+                    $"[Setting Tự Động] Đã đồng bộ {opLabel} '{action.NormalizedName}' → {okCount}/{slaveCount} tiến trình" +
                     (failCount > 0 ? $" ({failCount} lỗi)." : " thành công!"),
                     failCount > 0 ? Color.FromArgb(71, 85, 105) : Color.FromArgb(37, 99, 235));
 

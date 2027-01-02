@@ -14,8 +14,8 @@
     <AssemblyName>BotManager</AssemblyName>
     <RootNamespace>BotManager</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>1.0.20</Version>
-    <Description>Bot Manager v1.0.20</Description>
+    <Version>1.0.21</Version>
+    <Description>Bot Manager v1.0.21</Description>
   </PropertyGroup>
 
   <ItemGroup>

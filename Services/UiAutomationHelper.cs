@@ -812,7 +812,7 @@ public static class UiAutomationHelper
                 User32.PostMessage(mainHwnd, User32.WM_KEYUP, (IntPtr)(int)Keys.Escape, User32.MakeKeyLParam(Keys.Escape, true));
             }
 
-            await Task.Delay(70, ct);
+            await Task.Delay(40, ct);
         }
         catch { }
     }
@@ -837,7 +837,7 @@ public static class UiAutomationHelper
             if (items.Count > 0)
                 return items;
 
-            await Task.Delay(70, ct);
+            await Task.Delay(35, ct);
         }
 
         return [];
@@ -1007,7 +1007,7 @@ public static class UiAutomationHelper
             }
             else
             {
-                await Task.Delay(60, ct);
+                await Task.Delay(35, ct);
             }
         }
 
@@ -5513,12 +5513,17 @@ public static class UiAutomationHelper
         return null;
     }
 
+    private static readonly SemaphoreSlim CursorGateLock = new(1, 1);
+
     /// <summary>
-    /// Thực hiện Double-Click mua item trong bảng Lò WPF HOÀN TOÀN KHÔNG HIỂN THỊ ĐÈ LÊN ỨNG DỤNG KHÁC HAY BOT MANAGER:
-    /// - Không gọi SetForegroundWindow, không gọi SendInput (nên Windows không bao giờ gửi WM_MOUSEACTIVATE hay kích hoạt Alla AI).
+    /// Thực hiện Double-Click mua item trong bảng Lò WPF ở chế độ nền, KHÔNG cướp chuột của người dùng:
+    /// - Không gọi SetForegroundWindow, không gọi SendInput.
+    /// - Chờ người dùng rảnh tay (GetLastInputInfo) trước khi chạm vào con trỏ và chỉ giữ con trỏ ở "cổng" vài chục ms.
+    /// - Nếu người dùng di chuyển chuột trong lúc đó thì KHÔNG kéo con trỏ về vị trí cũ.
+    /// - Các luồng mua song song xếp hàng qua CursorGateLock để không giành con trỏ của nhau.
     /// - Tầng 1: Nếu cửa sổ Alla AI có bất kỳ điểm client nào không bị che trên màn hình, giữ nguyên Z-Order 100% ở dưới đáy và gửi PostMessage DoubleClick.
-    /// - Tầng 2: Nếu Alla AI bị che kín 100% (vd đang xem YouTube toàn màn hình), chuyển tạm cửa sổ sang trong suốt 99.6% (Alpha=1/255 — mắt thường hoàn toàn không thấy!)
-    ///   với SWP_NOACTIVATE trong ~60ms để mở cổng WPF HwndMouseInputProvider, gửi PostMessage DoubleClick, rồi hạ ngay xuống dưới Bot Manager trước khi trả lại Alpha=255.
+    /// - Tầng 2: Nếu Alla AI bị che kín 100% (vd đang xem YouTube toàn màn hình), chuyển tạm cửa sổ sang trong suốt 99.6% (Alpha=1/255) trong ~60ms
+    ///   để mở cổng WPF HwndMouseInputProvider, gửi PostMessage DoubleClick, rồi hạ ngay xuống dưới Bot Manager trước khi trả lại Alpha=255.
     /// </summary>
     public static async Task<(bool Ok, string MethodUsed, string? Error)> RespectfulZOrderDoubleClickElementAsync(
         IntPtr mainHwnd,
@@ -5571,89 +5576,132 @@ public static class UiAutomationHelper
 
         IntPtr lParam = User32.MakeLParam(cellClientPt.X, cellClientPt.Y);
 
-        // 3. Kiểm tra Tầng 1: Tìm bất kỳ 1 pixel client nào của mainHwnd đang hở trên màn hình (WindowFromPoint == mainHwnd)
-        bool foundUncoveredPixel = TryFindAnyUncoveredClientPoint(mainHwnd, cellScreenX, cellScreenY, out int gateScreenX, out int gateScreenY);
-        bool hasOrigCursor = User32.GetCursorPos(out var origCursor);
-
-        if (foundUncoveredPixel)
+        await CursorGateLock.WaitAsync(ct);
+        try
         {
-            // TẦNG 1: KHÔNG thay đổi Z-Order, KHÔNG thay đổi style — Alla AI nằm yên 100% dưới đáy!
+            await WaitForUserInputIdleAsync(requiredIdleMs: 350, maxWaitMs: 1500, ct);
+
+            // 3. Kiểm tra Tầng 1: Tìm bất kỳ 1 pixel client nào của mainHwnd đang hở trên màn hình (WindowFromPoint == mainHwnd)
+            bool foundUncoveredPixel = TryFindAnyUncoveredClientPoint(mainHwnd, cellScreenX, cellScreenY, out int gateScreenX, out int gateScreenY);
+            bool hasOrigCursor = User32.GetCursorPos(out var origCursor);
+
+            if (foundUncoveredPixel)
+            {
+                // TẦNG 1: KHÔNG thay đổi Z-Order, KHÔNG thay đổi style — Alla AI nằm yên 100% dưới đáy!
+                try
+                {
+                    User32.SetCursorPos(gateScreenX, gateScreenY);
+                    await Task.Delay(8, ct);
+
+                    await PostWpfBackgroundDoubleClickMessagesAsync(mainHwnd, lParam, ct);
+                    return (true, $"Silent PostMessage @ Client({cellClientPt.X},{cellClientPt.Y})", null);
+                }
+                finally
+                {
+                    RestoreCursorIfUntouched(hasOrigCursor, origCursor, gateScreenX, gateScreenY);
+                }
+            }
+
+            // 4. TẦNG 2: Cửa sổ bị che kín 100%
+            // -> Bật lớp trong suốt vô hình Alpha=1/255 (99.6% trong suốt, KHÔNG NHÁY, KHÔNG CƯỚP FOCUS) trong ~60ms để mở cổng WPF ReportInput!
+            long origExStyle = User32.GetWindowLongPtr(mainHwnd, User32.GWL_EXSTYLE).ToInt64();
+            bool originallyLayered = (origExStyle & User32.WS_EX_LAYERED) != 0;
+
             try
             {
-                User32.SetCursorPos(gateScreenX, gateScreenY);
-                await Task.Delay(14, ct);
+                long hitTestStyle = (origExStyle | User32.WS_EX_LAYERED | User32.WS_EX_NOACTIVATE) & ~User32.WS_EX_TRANSPARENT;
+                if (hitTestStyle != origExStyle)
+                    User32.SetWindowLongPtr(mainHwnd, User32.GWL_EXSTYLE, (IntPtr)hitTestStyle);
 
-                await PostWpfBackgroundDoubleClickMessagesAsync(mainHwnd, lParam, gateScreenX, gateScreenY, ct);
-                return (true, $"Silent PostMessage @ Client({cellClientPt.X},{cellClientPt.Y})", null);
+                // Alpha = 1/255: hoàn toàn vô hình trước mắt người dùng nhưng WindowFromPoint vẫn nhận diện đúng mainHwnd!
+                User32.SetLayeredWindowAttributes(mainHwnd, 0, 1, User32.LWA_ALPHA);
+
+                // Đưa lớp vô hình lên với SWP_NOACTIVATE (ứng dụng khác đang dùng giữ nguyên 100% focus!)
+                User32.SetWindowPos(
+                    mainHwnd,
+                    User32.HWND_TOPMOST,
+                    0, 0, 0, 0,
+                    User32.SWP_NOMOVE | User32.SWP_NOSIZE | User32.SWP_NOACTIVATE);
+
+                User32.SetCursorPos(cellScreenX, cellScreenY);
+                await Task.Delay(8, ct);
+
+                await PostWpfBackgroundDoubleClickMessagesAsync(mainHwnd, lParam, ct);
+                return (true, $"Invisible PostMessage @ Client({cellClientPt.X},{cellClientPt.Y})", null);
             }
             finally
             {
-                if (hasOrigCursor)
-                    User32.SetCursorPos(origCursor.X, origCursor.Y);
+                RestoreCursorIfUntouched(hasOrigCursor, origCursor, cellScreenX, cellScreenY);
+
+                // QUAN TRỌNG: Gỡ TopMost và hạ xuống đáy TRƯỚC KHI khôi phục style/alpha để không bao giờ lộ đè lên ứng dụng khác!
+                User32.SetWindowPos(
+                    mainHwnd,
+                    User32.HWND_NOTOPMOST,
+                    0, 0, 0, 0,
+                    User32.SWP_NOMOVE | User32.SWP_NOSIZE | User32.SWP_NOACTIVATE);
+                User32.SetWindowPos(
+                    mainHwnd,
+                    User32.HWND_BOTTOM,
+                    0, 0, 0, 0,
+                    User32.SWP_NOMOVE | User32.SWP_NOSIZE | User32.SWP_NOACTIVATE);
+
+                // Khôi phục lại giao diện gốc của Alla AI khi đã nằm an toàn bên dưới
+                User32.SetLayeredWindowAttributes(mainHwnd, 0, 255, User32.LWA_ALPHA);
+                if (!originallyLayered)
+                {
+                    User32.SetWindowLongPtr(mainHwnd, User32.GWL_EXSTYLE, (IntPtr)origExStyle);
+                    User32.SetWindowPos(
+                        mainHwnd,
+                        IntPtr.Zero,
+                        0, 0, 0, 0,
+                        User32.SWP_NOMOVE | User32.SWP_NOSIZE | User32.SWP_NOACTIVATE | User32.SWP_NOZORDER | User32.SWP_FRAMECHANGED);
+                }
+
+                User32.RedrawWindow(
+                    mainHwnd,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    User32.RDW_INVALIDATE | User32.RDW_ALLCHILDREN | User32.RDW_FRAME);
             }
-        }
-
-        // 4. TẦNG 2: Cửa sổ bị che kín 100%
-        // -> Bật lớp trong suốt vô hình Alpha=1/255 (99.6% trong suốt, KHÔNG NHÁY, KHÔNG CƯỚP FOCUS) trong ~60ms để mở cổng WPF ReportInput!
-        long origExStyle = User32.GetWindowLongPtr(mainHwnd, User32.GWL_EXSTYLE).ToInt64();
-        bool originallyLayered = (origExStyle & User32.WS_EX_LAYERED) != 0;
-
-        try
-        {
-            long hitTestStyle = (origExStyle | User32.WS_EX_LAYERED | User32.WS_EX_NOACTIVATE) & ~User32.WS_EX_TRANSPARENT;
-            if (hitTestStyle != origExStyle)
-                User32.SetWindowLongPtr(mainHwnd, User32.GWL_EXSTYLE, (IntPtr)hitTestStyle);
-
-            // Alpha = 1/255: hoàn toàn vô hình trước mắt người dùng nhưng WindowFromPoint vẫn nhận diện đúng mainHwnd!
-            User32.SetLayeredWindowAttributes(mainHwnd, 0, 1, User32.LWA_ALPHA);
-
-            // Đưa lớp vô hình lên với SWP_NOACTIVATE (ứng dụng khác đang dùng giữ nguyên 100% focus!)
-            User32.SetWindowPos(
-                mainHwnd,
-                User32.HWND_TOPMOST,
-                0, 0, 0, 0,
-                User32.SWP_NOMOVE | User32.SWP_NOSIZE | User32.SWP_NOACTIVATE);
-
-            User32.SetCursorPos(cellScreenX, cellScreenY);
-            await Task.Delay(15, ct);
-
-            await PostWpfBackgroundDoubleClickMessagesAsync(mainHwnd, lParam, cellScreenX, cellScreenY, ct);
-            return (true, $"Invisible PostMessage @ Client({cellClientPt.X},{cellClientPt.Y})", null);
         }
         finally
         {
-            if (hasOrigCursor)
-                User32.SetCursorPos(origCursor.X, origCursor.Y);
+            CursorGateLock.Release();
+        }
+    }
 
-            // QUAN TRỌNG: Gỡ TopMost và hạ xuống đáy TRƯỚC KHI khôi phục style/alpha để không bao giờ lộ đè lên ứng dụng khác!
-            User32.SetWindowPos(
-                mainHwnd,
-                User32.HWND_NOTOPMOST,
-                0, 0, 0, 0,
-                User32.SWP_NOMOVE | User32.SWP_NOSIZE | User32.SWP_NOACTIVATE);
-            User32.SetWindowPos(
-                mainHwnd,
-                User32.HWND_BOTTOM,
-                0, 0, 0, 0,
-                User32.SWP_NOMOVE | User32.SWP_NOSIZE | User32.SWP_NOACTIVATE);
+    /// <summary>
+    /// Chờ tới khi người dùng rảnh tay (không cử động chuột/bàn phím) trong ít nhất requiredIdleMs,
+    /// tối đa maxWaitMs. Trả về số mili-giây đã chờ.
+    /// </summary>
+    private static async Task<int> WaitForUserInputIdleAsync(int requiredIdleMs, int maxWaitMs, CancellationToken ct)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < maxWaitMs)
+        {
+            if (User32.GetUserIdleMilliseconds() >= requiredIdleMs)
+                return (int)sw.ElapsedMilliseconds;
 
-            // Khôi phục lại giao diện gốc của Alla AI khi đã nằm an toàn bên dưới
-            User32.SetLayeredWindowAttributes(mainHwnd, 0, 255, User32.LWA_ALPHA);
-            if (!originallyLayered)
-            {
-                User32.SetWindowLongPtr(mainHwnd, User32.GWL_EXSTYLE, (IntPtr)origExStyle);
-                User32.SetWindowPos(
-                    mainHwnd,
-                    IntPtr.Zero,
-                    0, 0, 0, 0,
-                    User32.SWP_NOMOVE | User32.SWP_NOSIZE | User32.SWP_NOACTIVATE | User32.SWP_NOZORDER | User32.SWP_FRAMECHANGED);
-            }
+            await Task.Delay(25, ct);
+        }
 
-            User32.RedrawWindow(
-                mainHwnd,
-                IntPtr.Zero,
-                IntPtr.Zero,
-                User32.RDW_INVALIDATE | User32.RDW_ALLCHILDREN | User32.RDW_FRAME);
+        return maxWaitMs;
+    }
+
+    /// <summary>
+    /// Khôi phục con trỏ về vị trí cũ chỉ khi người dùng chưa di chuyển nó khỏi cổng (gate);
+    /// nếu người dùng đã dùng chuột trong lúc đó thì giữ nguyên vị trí người dùng muốn.
+    /// </summary>
+    private static void RestoreCursorIfUntouched(bool hasOrigCursor, User32.POINT origCursor, int gateX, int gateY)
+    {
+        if (!hasOrigCursor)
+            return;
+
+        if (User32.GetCursorPos(out var current)
+            && Math.Abs(current.X - gateX) <= 1
+            && Math.Abs(current.Y - gateY) <= 1)
+        {
+            User32.SetCursorPos(origCursor.X, origCursor.Y);
         }
     }
 
@@ -6895,25 +6943,20 @@ public static class UiAutomationHelper
     private static async Task PostWpfBackgroundDoubleClickMessagesAsync(
         IntPtr mainHwnd,
         IntPtr clientLParam,
-        int holdGateScreenX,
-        int holdGateScreenY,
         CancellationToken ct)
     {
         User32.PostMessage(mainHwnd, User32.WM_MOUSEMOVE, IntPtr.Zero, clientLParam);
-        await Task.Delay(12, ct);
+        await Task.Delay(6, ct);
 
         User32.PostMessage(mainHwnd, User32.WM_LBUTTONDOWN, (IntPtr)User32.MK_LBUTTON, clientLParam);
-        await Task.Delay(15, ct);
+        await Task.Delay(8, ct);
         User32.PostMessage(mainHwnd, User32.WM_LBUTTONUP, IntPtr.Zero, clientLParam);
-        await Task.Delay(25, ct);
-
-        // Giữ nguyên tọa độ cổng để TrackMouseEvent không phát WM_MOUSELEAVE giữa 2 lần click
-        User32.SetCursorPos(holdGateScreenX, holdGateScreenY);
+        await Task.Delay(10, ct);
 
         User32.PostMessage(mainHwnd, User32.WM_LBUTTONDBLCLK, (IntPtr)User32.MK_LBUTTON, clientLParam);
-        await Task.Delay(15, ct);
+        await Task.Delay(8, ct);
         User32.PostMessage(mainHwnd, User32.WM_LBUTTONUP, IntPtr.Zero, clientLParam);
-        await Task.Delay(30, ct);
+        await Task.Delay(12, ct);
     }
 
     private static bool TryFindAnyUncoveredClientPoint(

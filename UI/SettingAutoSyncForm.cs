@@ -878,90 +878,109 @@ public sealed class SettingAutoSyncForm : Form
         AppendLog($"=== Bắt đầu đồng bộ Cài đặt tới {_targets.Count} tiến trình (Bật={selectedCount}/{specs.Count}, TK phụ={(syncSubAccounts ? "Có" : "Không")}, HP/SP={(hpSpSpec.HasAnyChange ? "Có" : "Giữ nguyên")}) ===");
         DebugLogger.Info($"[Cài đặt] Bắt đầu đồng bộ {specs.Count} ô tiêu chuẩn (Bật={selectedCount}, SubAcc={syncSubAccounts}, HpSpChanged={hpSpSpec.HasAnyChange}) tới {_targets.Count} tiến trình...");
 
-        int delayMs = Math.Max(100, _getDelayMs());
         int fullMatchProcesses = 0;
         int partialOrErrorProcesses = 0;
+        int completed = 0;
 
         try
         {
-            for (int i = 0; i < _targets.Count; i++)
+            // Mỗi tiến trình có cửa sổ UIA riêng: chạy song song tối đa 4 tiến trình (không chiếm chuột, không giãn cách giữa các tiến trình độc lập).
+            using var slots = new SemaphoreSlim(Math.Min(4, Math.Max(1, _targets.Count)));
+            var workers = _targets.Select(async target =>
             {
-                ct.ThrowIfCancellationRequested();
-                var target = _targets[i];
-
-                string stepMsg = $"Đang đồng bộ & kiểm tra [{i + 1}/{_targets.Count}] → PID {target.ProcessId} ({target.Title})...";
-                _lblProgressStatus.Text = stepMsg;
-                _lblProgressStatus.ForeColor = ThemeColors.Primary;
-                _onMainStatus(stepMsg, ThemeColors.Primary);
-
-                var verify = await UiAutomationHelper.SyncAndVerifySettingOnWindowAsync(
-                    target.Hwnd,
-                    target.ProcessId,
-                    specs,
-                    hpSpSpec,
-                    syncSubAccounts,
-                    closeAfterSync: closeAfter,
-                    ct);
-
-                _progressBar.Value = Math.Min(i + 1, _progressBar.Maximum);
-
-                string accNote = syncSubAccounts && verify.AccountsSynced > 1 ? $" ({verify.AccountsSynced} TK trong team)" : string.Empty;
-
-                if (!verify.OpenedSetting || !string.IsNullOrEmpty(verify.Error))
+                await slots.WaitAsync(ct);
+                try
                 {
-                    partialOrErrorProcesses++;
-                    string line = $"✗ [{i + 1}/{_targets.Count}] PID={target.ProcessId} ({target.Title}): LỖI — {verify.Error}";
-                    AppendLog(line);
-                    DebugLogger.Error($"[Setting Tổng] {line}");
-                }
-                else if (verify.MismatchedNames.Count == 0)
-                {
-                    fullMatchProcesses++;
-                    string line = $"✓ [{i + 1}/{_targets.Count}] PID={target.ProcessId} ({target.Title}){accNote}: KHỚP 100% ({verify.MatchedCount}/{verify.TotalExpected} ô, cập nhật {verify.AppliedChanges}).";
-                    AppendLog(line);
-                    DebugLogger.Info($"[Setting Tổng] {line}");
-                }
-                else
-                {
-                    partialOrErrorProcesses++;
-                    string detailMismatch = string.Join("; ", verify.MismatchedNames.Take(4));
-                    string line = $"⚠ [{i + 1}/{_targets.Count}] PID={target.ProcessId} ({target.Title}){accNote}: Khớp {verify.MatchedCount}/{verify.TotalExpected} ô — Lệch: {detailMismatch}";
-                    AppendLog(line);
-                    DebugLogger.Warn($"[Setting Tổng] {line}");
-                }
+                    ct.ThrowIfCancellationRequested();
 
-                if (delayMs > 0 && i < _targets.Count - 1)
-                    await Task.Delay(delayMs, ct);
-            }
+                    string stepMsg = $"Đang đồng bộ & kiểm tra → PID {target.ProcessId} ({target.Title})...";
+                    _lblProgressStatus.Text = stepMsg;
+                    _lblProgressStatus.ForeColor = ThemeColors.Primary;
+                    _onMainStatus(stepMsg, ThemeColors.Primary);
+
+                    var verify = await Task.Run(() => UiAutomationHelper.SyncAndVerifySettingOnWindowAsync(
+                        target.Hwnd,
+                        target.ProcessId,
+                        specs,
+                        hpSpSpec,
+                        syncSubAccounts,
+                        closeAfterSync: closeAfter,
+                        ct));
+
+                    completed++;
+                    _progressBar.Value = Math.Min(completed, _progressBar.Maximum);
+
+                    string accNote = syncSubAccounts && verify.AccountsSynced > 1 ? $" ({verify.AccountsSynced} TK trong team)" : string.Empty;
+
+                    if (!verify.OpenedSetting || !string.IsNullOrEmpty(verify.Error))
+                    {
+                        partialOrErrorProcesses++;
+                        string line = $"✗ [{completed}/{_targets.Count}] PID={target.ProcessId} ({target.Title}): LỖI — {verify.Error}";
+                        AppendLog(line);
+                        DebugLogger.Error($"[Setting Tổng] {line}");
+                    }
+                    else if (verify.MismatchedNames.Count == 0)
+                    {
+                        fullMatchProcesses++;
+                        string line = $"✓ [{completed}/{_targets.Count}] PID={target.ProcessId} ({target.Title}){accNote}: KHỚP 100% ({verify.MatchedCount}/{verify.TotalExpected} ô, cập nhật {verify.AppliedChanges}).";
+                        AppendLog(line);
+                        DebugLogger.Info($"[Setting Tổng] {line}");
+                    }
+                    else
+                    {
+                        partialOrErrorProcesses++;
+                        string detailMismatch = string.Join("; ", verify.MismatchedNames.Take(4));
+                        string line = $"⚠ [{completed}/{_targets.Count}] PID={target.ProcessId} ({target.Title}){accNote}: Khớp {verify.MatchedCount}/{verify.TotalExpected} ô — Lệch: {detailMismatch}";
+                        AppendLog(line);
+                        DebugLogger.Warn($"[Setting Tổng] {line}");
+                    }
+                }
+                finally
+                {
+                    slots.Release();
+                }
+            }).ToArray();
+
+            await Task.WhenAll(workers);
 
             // BƯỚC CUỐI: Tự động bấm F2 (Lưu Nhanh) cho tất cả các tiến trình rồi mới ngưng thao tác!
             AppendLog($"--- Đang tự động Lưu Nhanh (F2) cho {_targets.Count} tiến trình... ---");
             int savedOk = 0;
-            for (int i = 0; i < _targets.Count; i++)
+            int f2Completed = 0;
+
+            using var f2Slots = new SemaphoreSlim(Math.Min(4, Math.Max(1, _targets.Count)));
+            var f2Workers = _targets.Select(async target =>
             {
-                ct.ThrowIfCancellationRequested();
-                var target = _targets[i];
-                string f2Msg = $"Đang Lưu Nhanh (F2) [{i + 1}/{_targets.Count}] → PID {target.ProcessId} ({target.Title})...";
-                _lblProgressStatus.Text = f2Msg;
-                _onMainStatus(f2Msg, ThemeColors.Primary);
-
-                var (f2Ok, f2Method, f2Err) = await UiAutomationHelper.QuickSaveF2WindowAsync(target.Hwnd, target.ProcessId, ct);
-                _progressBar.Value = Math.Min(_targets.Count + i + 1, _progressBar.Maximum);
-
-                if (f2Ok)
+                await f2Slots.WaitAsync(ct);
+                try
                 {
-                    savedOk++;
-                    DebugLogger.Info($"[Setting Tổng - F2] PID={target.ProcessId}: Đã lưu ({f2Method}).");
-                }
-                else
-                {
-                    AppendLog($"⚠ Lưu F2 PID={target.ProcessId} lỗi: {f2Err}");
-                    DebugLogger.Warn($"[Setting Tổng - F2] PID={target.ProcessId}: Lỗi ({f2Err}).");
-                }
+                    ct.ThrowIfCancellationRequested();
+                    string f2Msg = $"Đang Lưu Nhanh (F2) → PID {target.ProcessId} ({target.Title})...";
+                    _lblProgressStatus.Text = f2Msg;
+                    _onMainStatus(f2Msg, ThemeColors.Primary);
 
-                if (i < _targets.Count - 1)
-                    await Task.Delay(Math.Min(delayMs, 350), ct);
-            }
+                    var (f2Ok, f2Method, f2Err) = await Task.Run(() => UiAutomationHelper.QuickSaveF2WindowAsync(target.Hwnd, target.ProcessId, ct));
+                    f2Completed++;
+                    _progressBar.Value = Math.Min(_targets.Count + f2Completed, _progressBar.Maximum);
+
+                    if (f2Ok)
+                    {
+                        savedOk++;
+                        DebugLogger.Info($"[Setting Tổng - F2] PID={target.ProcessId}: Đã lưu ({f2Method}).");
+                    }
+                    else
+                    {
+                        AppendLog($"⚠ Lưu F2 PID={target.ProcessId} lỗi: {f2Err}");
+                        DebugLogger.Warn($"[Setting Tổng - F2] PID={target.ProcessId}: Lỗi ({f2Err}).");
+                    }
+                }
+                finally
+                {
+                    f2Slots.Release();
+                }
+            }).ToArray();
+
+            await Task.WhenAll(f2Workers);
 
             AppendLog($"✓ Đã bấm Lưu Nhanh (F2) xong cho {savedOk}/{_targets.Count} tiến trình.");
 
